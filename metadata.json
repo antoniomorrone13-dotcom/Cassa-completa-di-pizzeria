@@ -1,0 +1,6 @@
+{
+  "name": "Listino pizzeria Morrone Cosimo",
+  "description": "Listino pizzeria Morrone Cosimo — menu digitale interattivo, personalizzazione pizze, gestione comande e modalità gestore.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
