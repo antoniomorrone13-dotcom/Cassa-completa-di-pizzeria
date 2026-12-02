@@ -353,8 +353,8 @@ export function ListinoPizzeriaApp({ onSwitchToCassa }: ListinoPizzeriaAppProps 
 
   useEffect(() => {
     document.title = isStandalonePizzeriaApp
-      ? 'Registro Pizzeria · Morrone Cosimo'
-      : APP_TITLE;
+      ? 'Registro Pizzeria · Cassa + Pizzeria Morrone'
+      : 'Cassa + Pizzeria Morrone';
   }, [isStandalonePizzeriaApp]);
 
   useEffect(() => {
@@ -1317,9 +1317,9 @@ export function ListinoPizzeriaApp({ onSwitchToCassa }: ListinoPizzeriaAppProps 
 
   return (
     <>
-    <div className="screen-root min-h-screen w-full overflow-x-clip flex flex-col bg-zinc-50 text-zinc-900">
+    <div className="screen-root min-h-screen w-full flex flex-col bg-zinc-50 text-zinc-900">
       {/* Top Bar Contract: 1 row, 3 zones */}
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-sm border-b border-zinc-200">
+      <header className="bg-white border-b border-zinc-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3 sm:gap-5">
           {/* Zone 1: Single-line Brand Wordmark */}
           <a

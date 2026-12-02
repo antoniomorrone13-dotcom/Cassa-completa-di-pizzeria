@@ -624,8 +624,7 @@ ${menuSummary}`;
 
   const distPath = path.resolve(__dirname, 'dist');
   const hasBuiltDist = fs.existsSync(path.join(distPath, 'index.html'));
-  const isProd =
-    process.env.NODE_ENV === 'production' || Boolean(process.env.K_SERVICE);
+  const isProd = process.env.NODE_ENV === 'production';
 
   if (!isProd || !hasBuiltDist) {
     const { createServer: createViteServer } = await import('vite');

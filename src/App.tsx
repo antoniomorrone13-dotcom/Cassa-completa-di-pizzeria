@@ -42,9 +42,9 @@ export default function App() {
 
   useEffect(() => {
     if (activeApp === 'cassa') {
-      document.title = 'Punto Vendita Panificio Morrone · Punto Cassa POS';
+      document.title = 'Cassa + Pizzeria Morrone · Punto Cassa';
     } else {
-      document.title = 'Listino pizzeria Morrone Cosimo';
+      document.title = 'Cassa + Pizzeria Morrone';
     }
   }, [activeApp]);
 
@@ -85,12 +85,12 @@ export default function App() {
       {/* Unified Top-Level Navigation Switcher */}
       <nav
         aria-label="Menu di navigazione principale"
-        className="screen-root shrink-0 z-50 bg-zinc-950 text-white border-b border-zinc-800"
+        className="screen-root sticky top-0 shrink-0 z-50 bg-zinc-950 text-white border-b border-zinc-800"
       >
         <div className="max-w-7xl mx-auto px-3 sm:px-5 h-12 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <span className="font-display text-xs sm:text-sm font-semibold tracking-tight text-zinc-100 truncate">
-              Panificio &amp; Pizzeria Morrone
+              Cassa + Pizzeria Morrone
             </span>
           </div>
 

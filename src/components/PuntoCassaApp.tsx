@@ -1722,7 +1722,7 @@ export function PuntoCassaApp({ onSwitchToListino }: PuntoCassaAppProps = {}) {
             onClick={() => setActiveTab('cassa')}
             className="hidden xl:block text-base font-extrabold tracking-tight text-stone-900 whitespace-nowrap shrink-0 hover:text-orange-700 transition-colors"
           >
-            Punto Vendita Panificio Morrone
+            Cassa + Pizzeria Morrone
           </button>
         </div>
 

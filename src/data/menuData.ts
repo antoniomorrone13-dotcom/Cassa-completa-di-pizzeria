@@ -21,7 +21,7 @@ export const LATEST_RECEIPT_ID_STORAGE_KEY = 'panificio_morrone_latest_receipt_i
 export const QR_URL_STORAGE_KEY = 'panificio_morrone_qr_url_v1';
 export const MANAGER_PIN = '1234';
 
-export const APP_TITLE = 'Listino pizzeria Morrone Cosimo';
+export const APP_TITLE = 'Cassa + Pizzeria Morrone';
 export const BRAND_NAME = 'Panificio Morrone Cosimo';
 export const BRAND_ADDRESS = 'Via delle Sirene, 74020 Torre Ovo';
 export const BRAND_PHONE = '3287212060';
