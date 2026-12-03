@@ -140,9 +140,17 @@
   }
 }
 
+.pos-print-active-receipt {
+  display: none;
+}
+
 @media print {
   .screen-root {
     display: none !important;
+  }
+
+  .pos-print-active-receipt {
+    display: block !important;
   }
 
   .print-root {

@@ -282,9 +282,13 @@ function detectStandalonePizzeriaApp(): boolean {
 
 export interface ListinoPizzeriaAppProps {
   onSwitchToCassa?: () => void;
+  onComandaClosedToCassa?: (order: OrderReceipt) => void;
 }
 
-export function ListinoPizzeriaApp({ onSwitchToCassa }: ListinoPizzeriaAppProps = {}) {
+export function ListinoPizzeriaApp({
+  onSwitchToCassa,
+  onComandaClosedToCassa,
+}: ListinoPizzeriaAppProps = {}) {
   const [isStandalonePizzeriaApp, setIsStandalonePizzeriaApp] = useState<boolean>(
     detectStandalonePizzeriaApp
   );
@@ -935,10 +939,14 @@ export function ListinoPizzeriaApp({ onSwitchToCassa }: ListinoPizzeriaAppProps 
     setOrders((prev) => sortOrdersNewestFirst([receipt, ...prev]));
     setCartItems([]);
     setKitchenNotes('');
+    setIsMobileCartOpen(false);
     postOrdersBroadcast({ type: 'upsert', order: receipt });
     void upsertOrderInSupabase(receipt).then((err) => {
       setOrdersSyncError(err);
     });
+    if (onComandaClosedToCassa && !isStandalonePizzeriaApp) {
+      onComandaClosedToCassa(receipt);
+    }
     return receipt;
   };
 
@@ -1783,6 +1791,14 @@ export function ListinoPizzeriaApp({ onSwitchToCassa }: ListinoPizzeriaAppProps 
               onDeleteOrder={handleDeleteFullOrder}
               onClearOrders={handleClearAllOrders}
               onPrintOrder={handlePrintHistoricalOrder}
+              onSendOrderToCassa={
+                onComandaClosedToCassa && !isStandalonePizzeriaApp
+                  ? (order) => {
+                      setIsManagerOpen(false);
+                      onComandaClosedToCassa(order);
+                    }
+                  : undefined
+              }
               onAddOrder={() => setOrderEditorState({ isOpen: true, order: null })}
               onEditOrder={(order) => setOrderEditorState({ isOpen: true, order })}
               onCloseManager={() => setIsManagerOpen(false)}
@@ -1968,6 +1984,7 @@ export function ListinoPizzeriaApp({ onSwitchToCassa }: ListinoPizzeriaAppProps 
                   onSubmitOrder={handleSubmitOrder}
                   latestReceipt={latestReceipt}
                   onResetReceipt={() => setLatestReceiptId(null)}
+                  autoGoToCassa={Boolean(onComandaClosedToCassa && !isStandalonePizzeriaApp)}
                 />
               </aside>
             </div>
@@ -2103,6 +2120,7 @@ export function ListinoPizzeriaApp({ onSwitchToCassa }: ListinoPizzeriaAppProps 
                 setLatestReceiptId(null);
                 setIsMobileCartOpen(false);
               }}
+              autoGoToCassa={Boolean(onComandaClosedToCassa && !isStandalonePizzeriaApp)}
               isDrawer
               onCloseDrawer={() => setIsMobileCartOpen(false)}
             />
@@ -2182,7 +2200,11 @@ export function ListinoPizzeriaApp({ onSwitchToCassa }: ListinoPizzeriaAppProps 
                 RITIRO:{' '}
                 {[
                   printableReceipt.pickupDate,
-                  printableReceipt.pickupTime ? `ore ${printableReceipt.pickupTime}` : null,
+                  printableReceipt.pickupTime
+                    ? printableReceipt.pickupTime.toUpperCase() === 'SUBITO'
+                      ? 'SUBITO'
+                      : `ore ${printableReceipt.pickupTime}`
+                    : null,
                 ]
                   .filter(Boolean)
                   .join(' · ')}

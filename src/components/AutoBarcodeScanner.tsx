@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { Product } from '../types/pos';
 import { formatCurrency } from '../utils/posCalculations';
+import { playScanBeep } from '../utils/posSound';
 
 export interface BarcodeResolveOutcome {
   handled: boolean;
@@ -80,29 +81,95 @@ const ZXING_HINTS = new Map<DecodeHintType, unknown>([
   [DecodeHintType.TRY_HARDER, true],
 ]);
 
-function playScanBeep(isKnown: boolean) {
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext })
-        .webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.value = isKnown ? 1320 : 880;
-    gain.gain.value = 0.08;
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.09);
-    window.setTimeout(() => {
-      ctx.close().catch(() => {});
-    }, 200);
-  } catch {
-    // ignore Web Audio errors
+async function openBestCameraStream(preferredDeviceId?: string): Promise<{
+  stream: MediaStream;
+  devices: MediaDeviceInfo[];
+}> {
+  const candidates: MediaStreamConstraints[] = [];
+
+  if (preferredDeviceId) {
+    candidates.push({
+      video: {
+        deviceId: { exact: preferredDeviceId },
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+      },
+      audio: false,
+    });
+    candidates.push({
+      video: { deviceId: { exact: preferredDeviceId } },
+      audio: false,
+    });
   }
+
+  candidates.push({
+    video: {
+      facingMode: { ideal: 'environment' },
+      width: { ideal: 1280 },
+      height: { ideal: 720 },
+    },
+    audio: false,
+  });
+
+  candidates.push({
+    video: {
+      width: { ideal: 640 },
+      height: { ideal: 480 },
+    },
+    audio: false,
+  });
+
+  candidates.push({
+    video: true,
+    audio: false,
+  });
+
+  let enumerated: MediaDeviceInfo[] = [];
+  if (typeof navigator.mediaDevices.enumerateDevices === 'function') {
+    try {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      enumerated = all.filter((d) => d.kind === 'videoinput');
+      for (const dev of enumerated) {
+        if (dev.deviceId && dev.deviceId !== preferredDeviceId) {
+          candidates.push({
+            video: { deviceId: { exact: dev.deviceId } },
+            audio: false,
+          });
+        }
+      }
+    } catch {
+      // ignore enumeration failures before permission grant
+    }
+  }
+
+  let lastError: unknown = null;
+  for (const constraints of candidates) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      if (typeof navigator.mediaDevices.enumerateDevices === 'function') {
+        try {
+          const refreshed = await navigator.mediaDevices.enumerateDevices();
+          enumerated = refreshed.filter((d) => d.kind === 'videoinput' && Boolean(d.deviceId));
+        } catch {
+          // keep prior list
+        }
+      }
+      return { stream, devices: enumerated };
+    } catch (err) {
+      lastError = err;
+      const errName = err instanceof Error ? err.name : '';
+      // If user explicitly blocked permission or non-secure origin, stop cascading immediately
+      if (
+        errName === 'NotAllowedError' ||
+        errName === 'PermissionDeniedError' ||
+        errName === 'SecurityError'
+      ) {
+        throw err;
+      }
+    }
+  }
+
+  throw lastError ?? new Error('NotFoundError');
 }
 
 async function applyContinuousFocus(stream: MediaStream) {
@@ -339,15 +406,29 @@ export const AutoBarcodeScanner: React.FC<AutoBarcodeScannerProps> = ({
       const videoElem = videoRef.current;
       if (!videoElem) return;
 
-      const videoConstraints: MediaTrackConstraints = {
-        ...(selectedDeviceId
-          ? { deviceId: { exact: selectedDeviceId } }
-          : { facingMode: { ideal: 'environment' } }),
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
-      };
+      // Ensure muted + playsInline for Android 8.1 WebView autoplay compatibility
+      videoElem.muted = true;
+      videoElem.playsInline = true;
+      videoElem.setAttribute('playsinline', 'true');
+      videoElem.setAttribute('muted', 'true');
 
       try {
+        // Open best available camera stream using full fallback cascade
+        const { stream, devices: videoDevices } = await openBestCameraStream(
+          selectedDeviceId
+        );
+
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+
+        streamRef.current = stream;
+        if (videoDevices.length > 0) {
+          setDevices(videoDevices);
+        }
+        await applyContinuousFocus(stream);
+
         // Check if hardware-accelerated native BarcodeDetector is available
         const DetectorCtor = (
           window as unknown as {
@@ -374,22 +455,12 @@ export const AutoBarcodeScanner: React.FC<AutoBarcodeScannerProps> = ({
           }
         }
 
-        if (cancelled) return;
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
 
         if (nativeDetector) {
-          // Fast native hardware scanning loop
-          const stream = await navigator.mediaDevices.getUserMedia({
-            video: videoConstraints,
-            audio: false,
-          });
-
-          if (cancelled) {
-            stream.getTracks().forEach((t) => t.stop());
-            return;
-          }
-
-          streamRef.current = stream;
-          await applyContinuousFocus(stream);
           videoElem.srcObject = stream;
           await videoElem.play().catch(() => {});
 
@@ -419,14 +490,14 @@ export const AutoBarcodeScanner: React.FC<AutoBarcodeScannerProps> = ({
 
           rafTimerRef.current = window.setTimeout(scanLoop, 70);
         } else {
-          // Fast ZXing fallback with TRY_HARDER, targeted 1D/QR formats, and 75ms scan interval
+          // Fast ZXing stream decoder reusing the validated MediaStream
           const reader = new BrowserMultiFormatReader(ZXING_HINTS, {
             delayBetweenScanAttempts: 75,
             delayBetweenScanSuccess: 300,
           });
 
-          const controls = await reader.decodeFromConstraints(
-            { video: videoConstraints },
+          const controls = await reader.decodeFromStream(
+            stream,
             videoElem,
             (result) => {
               if (result && !cancelled) {
@@ -445,22 +516,7 @@ export const AutoBarcodeScanner: React.FC<AutoBarcodeScannerProps> = ({
           }
 
           controlsRef.current = controls;
-          const activeStream = videoElem.srcObject as MediaStream | null;
-          if (activeStream) {
-            await applyContinuousFocus(activeStream);
-          }
           setCameraReady(true);
-        }
-
-        if (typeof navigator.mediaDevices.enumerateDevices === 'function') {
-          try {
-            const videoDevices = await BrowserMultiFormatReader.listVideoInputDevices();
-            if (!cancelled) {
-              setDevices(videoDevices.filter((d) => Boolean(d.deviceId)));
-            }
-          } catch {
-            // optional device listing
-          }
         }
       } catch (err) {
         if (cancelled) return;
@@ -471,12 +527,20 @@ export const AutoBarcodeScanner: React.FC<AutoBarcodeScannerProps> = ({
         if (
           errName === 'NotAllowedError' ||
           errName === 'PermissionDeniedError' ||
+          errName === 'SecurityError' ||
           message.toLowerCase().includes('permission') ||
           message.toLowerCase().includes('notallowed')
         ) {
-          setCameraError('Permesso fotocamera negato');
+          setCameraError('Permesso cam negato');
+        } else if (
+          errName === 'NotReadableError' ||
+          errName === 'TrackStartError'
+        ) {
+          setCameraError('Cam occupata');
         } else {
-          setCameraError('Fotocamera non rilevata');
+          setCameraError('Nessuna cam');
+          // Auto-open quick manual/USB input when monitor has no camera hardware
+          setShowManualInput(true);
         }
       }
     }
@@ -546,14 +610,14 @@ export const AutoBarcodeScanner: React.FC<AutoBarcodeScannerProps> = ({
   };
 
   return (
-    <div className="bg-white border border-stone-200 rounded-2xl p-2.5 flex flex-col gap-2">
-      <div className="flex items-center gap-3">
+    <div className="bg-white border border-stone-200 rounded-xl p-2 flex flex-col gap-1.5">
+      <div className="flex items-center gap-2">
         {/* Live camera viewfinder */}
         <div
-          className={`relative rounded-xl overflow-hidden bg-stone-950 border border-stone-800 shrink-0 flex items-center justify-center transition-all ${
+          className={`relative rounded-lg overflow-hidden bg-stone-950 border border-stone-800 shrink-0 flex items-center justify-center transition-all ${
             expandedPreview
-              ? 'w-52 h-36 sm:w-64 sm:h-40'
-              : 'w-32 h-20 sm:w-40 sm:h-24'
+              ? 'w-40 h-28 sm:w-48 sm:h-32'
+              : 'w-20 h-14 sm:w-24 sm:h-16'
           }`}
         >
           <video
@@ -568,37 +632,37 @@ export const AutoBarcodeScanner: React.FC<AutoBarcodeScannerProps> = ({
 
           {autoEnabled && !cameraError ? (
             <>
-              <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-2.5">
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-2">
                 <div className="w-full h-full relative">
-                  <span className="absolute top-0 left-0 w-3.5 h-3.5 border-t-2 border-l-2 border-orange-400 rounded-tl-sm" />
-                  <span className="absolute top-0 right-0 w-3.5 h-3.5 border-t-2 border-r-2 border-orange-400 rounded-tr-sm" />
-                  <span className="absolute bottom-0 left-0 w-3.5 h-3.5 border-b-2 border-l-2 border-orange-400 rounded-bl-sm" />
-                  <span className="absolute bottom-0 right-0 w-3.5 h-3.5 border-b-2 border-r-2 border-orange-400 rounded-br-sm" />
-                  <div className="absolute left-2 right-2 top-1/2 -translate-y-1/2 h-[1.5px] bg-orange-400/80" />
+                  <span className="absolute top-0 left-0 w-3 h-3 border-t-2 border-l-2 border-orange-400 rounded-tl-sm" />
+                  <span className="absolute top-0 right-0 w-3 h-3 border-t-2 border-r-2 border-orange-400 rounded-tr-sm" />
+                  <span className="absolute bottom-0 left-0 w-3 h-3 border-b-2 border-l-2 border-orange-400 rounded-bl-sm" />
+                  <span className="absolute bottom-0 right-0 w-3 h-3 border-b-2 border-r-2 border-orange-400 rounded-br-sm" />
+                  <div className="absolute left-1.5 right-1.5 top-1/2 -translate-y-1/2 h-[1.5px] bg-orange-400/80" />
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setExpandedPreview((v) => !v)}
                 aria-label={expandedPreview ? 'Riduci anteprima camera' : 'Ingrandisci anteprima camera'}
-                className="absolute bottom-1.5 right-1.5 w-6 h-6 rounded-md bg-stone-900/75 hover:bg-stone-900 text-white flex items-center justify-center"
+                className="absolute bottom-1 right-1 w-5 h-5 rounded-md bg-stone-900/75 hover:bg-stone-900 text-white flex items-center justify-center"
               >
                 {expandedPreview ? (
-                  <Minimize2 className="w-3.5 h-3.5" />
+                  <Minimize2 className="w-3 h-3" />
                 ) : (
-                  <Maximize2 className="w-3.5 h-3.5" />
+                  <Maximize2 className="w-3 h-3" />
                 )}
               </button>
             </>
           ) : (
-            <div className="text-center px-1.5">
+            <div className="text-center px-1">
               {autoEnabled ? (
-                <CameraOff className="w-5 h-5 text-stone-500 mx-auto" />
+                <CameraOff className="w-4 h-4 text-stone-500 mx-auto" />
               ) : (
-                <Camera className="w-5 h-5 text-stone-500 mx-auto" />
+                <Camera className="w-4 h-4 text-stone-500 mx-auto" />
               )}
-              <span className="block text-[10px] text-stone-400 font-semibold mt-0.5 leading-tight">
-                {autoEnabled ? 'No cam' : 'In pausa'}
+              <span className="block text-[9px] text-stone-400 font-semibold mt-0.5 leading-tight">
+                {autoEnabled ? 'No cam' : 'Pausa'}
               </span>
             </div>
           )}
@@ -607,7 +671,7 @@ export const AutoBarcodeScanner: React.FC<AutoBarcodeScannerProps> = ({
         {/* Status / Feedback */}
         <div className="min-w-0 flex-1">
           {feedback ? (
-            <div className="flex items-start gap-2">
+            <div className="flex items-start gap-1.5">
               {feedback.type === 'loading' ? (
                 <Loader2 className="w-4 h-4 shrink-0 mt-0.5 text-orange-700 animate-spin" />
               ) : (
@@ -634,22 +698,22 @@ export const AutoBarcodeScanner: React.FC<AutoBarcodeScannerProps> = ({
             </div>
           ) : (
             <div>
-              <div className="flex items-center gap-1.5">
-                <ScanBarcode className="w-4 h-4 text-orange-700 shrink-0" />
-                <span className="text-xs font-extrabold text-stone-900 truncate">
+              <div className="flex items-center gap-1">
+                <ScanBarcode className="w-3.5 h-3.5 text-orange-700 shrink-0" />
+                <span className="text-[11px] font-extrabold text-stone-900 truncate">
                   {autoEnabled && !cameraError
                     ? cameraReady
-                      ? 'Scansione Automatica Attiva'
-                      : 'Avvio fotocamera...'
+                      ? 'Scansione Attiva'
+                      : 'Avvio cam...'
                     : cameraError
-                    ? `${cameraError} · Lettore USB attivo`
-                    : 'Fotocamera in pausa · Lettore USB attivo'}
+                    ? `${cameraError} · USB attivo`
+                    : 'USB / Manuale attivo'}
                 </span>
               </div>
-              <p className="text-[11px] text-stone-500 mt-0.5 truncate">
+              <p className="text-[10px] text-stone-500 mt-0.5 truncate">
                 {autoEnabled && !cameraError
-                  ? 'Avvicina il codice a barre al centro del riquadro'
-                  : 'Usa lettore USB o inserisci il codice manualmente'}
+                  ? 'Inquadra barcode o usa lettore USB'
+                  : 'Usa lettore USB o digita EAN/comanda'}
               </p>
             </div>
           )}

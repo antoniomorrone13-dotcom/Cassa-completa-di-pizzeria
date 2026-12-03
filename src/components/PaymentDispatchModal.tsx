@@ -315,14 +315,33 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
               )}
 
               {rtStatus === 'error' && (
-                <button
-                  type="button"
-                  onClick={() => void runRtStep(job.receiptDraft, true)}
-                  className="w-full h-12 px-4 rounded-xl bg-orange-700 hover:bg-orange-800 text-white text-sm font-bold flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
-                >
-                  <RefreshCw className="w-4 h-4" />
-                  <span>Riprova Invio a Cassa RT</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void runRtStep(job.receiptDraft, true)}
+                    className="w-full h-12 px-4 rounded-xl bg-orange-700 hover:bg-orange-800 text-white text-sm font-bold flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
+                  >
+                    <RefreshCw className="w-4 h-4" />
+                    <span>Riprova Invio a Cassa RT</span>
+                  </button>
+                  {posStatus !== 'error' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        try {
+                          window.print();
+                        } catch {
+                          // ignore print errors in sandboxed iframe
+                        }
+                        onCompleted(job.receiptDraft);
+                      }}
+                      className="w-full h-11 px-4 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
+                    >
+                      <Printer className="w-4 h-4" />
+                      <span>Stampa Sistema e Chiudi Scontrino</span>
+                    </button>
+                  )}
+                </>
               )}
 
               {onOpenSettings && (

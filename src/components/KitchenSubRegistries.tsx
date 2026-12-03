@@ -303,7 +303,11 @@ export function StationColumn({
                         <span>
                           {[
                             order.pickupDate || order.dateLabel,
-                            order.pickupTime ? `ore ${order.pickupTime}` : null,
+                            order.pickupTime
+                              ? order.pickupTime.toUpperCase() === 'SUBITO'
+                                ? 'SUBITO'
+                                : `ore ${order.pickupTime}`
+                              : null,
                           ]
                             .filter(Boolean)
                             .join(' · ')}

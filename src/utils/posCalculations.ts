@@ -246,3 +246,38 @@ export function getLocalDateKey(date: Date = new Date()): string {
 export function isSameLocalDate(isoString: string, targetDateKey: string): boolean {
   return getLocalDateKey(new Date(isoString)) === targetDateKey;
 }
+
+const CLOSURE_CUTOFF_HOUR = 2;
+
+/**
+ * Returns the logical POS business day (YYYY-MM-DD) where the day rolls over at 02:00 AM local time.
+ */
+export function getPosBusinessDayKey(date: Date = new Date()): string {
+  const shifted = new Date(date.getTime() - CLOSURE_CUTOFF_HOUR * 60 * 60 * 1000);
+  return getLocalDateKey(shifted);
+}
+
+/**
+ * Returns the local 02:00 AM deadline for closing a session opened at `aperturaIso`.
+ */
+export function getSessionClosingDeadline(aperturaIso: string): Date {
+  const openDate = new Date(aperturaIso);
+  const businessDayKey = getPosBusinessDayKey(openDate);
+  const [y, m, d] = businessDayKey.split('-').map((part) => Number(part));
+  // Deadline is 02:00 AM on the calendar day following the business day
+  return new Date(y, m - 1, d + 1, CLOSURE_CUTOFF_HOUR, 0, 0, 0);
+}
+
+/**
+ * Returns true if an open cash session has passed its 02:00 AM closure cutoff.
+ */
+export function isCashSessionOverdueFor2AmClosure(
+  session: { aperturaOra: string; stato: string } | null | undefined,
+  now: Date = new Date()
+): boolean {
+  if (!session || session.stato !== 'aperta') return false;
+  const sessionDate = new Date(session.aperturaOra);
+  if (Number.isNaN(sessionDate.getTime())) return false;
+  return getPosBusinessDayKey(sessionDate) < getPosBusinessDayKey(now);
+}
+

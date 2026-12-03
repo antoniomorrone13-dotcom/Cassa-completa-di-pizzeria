@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Calculator,
   Camera,
   CheckCircle2,
   ClipboardList,
@@ -31,6 +32,7 @@ interface OrderRegistryProps {
   onDeleteOrder: (orderId: string) => void;
   onClearOrders: () => void;
   onPrintOrder: (order: OrderReceipt) => void;
+  onSendOrderToCassa?: (order: OrderReceipt) => void;
   onAddOrder?: () => void;
   onEditOrder?: (order: OrderReceipt) => void;
 }
@@ -64,6 +66,7 @@ export function OrderRegistry({
   onDeleteOrder,
   onClearOrders,
   onPrintOrder,
+  onSendOrderToCassa,
   onAddOrder,
   onEditOrder,
 }: OrderRegistryProps) {
@@ -529,7 +532,11 @@ export function OrderRegistry({
                         <span>
                           {[
                             order.pickupDate || order.dateLabel,
-                            order.pickupTime ? `ore ${order.pickupTime}` : null,
+                            order.pickupTime
+                              ? order.pickupTime.toUpperCase() === 'SUBITO'
+                                ? 'SUBITO'
+                                : `ore ${order.pickupTime}`
+                              : null,
                           ]
                             .filter(Boolean)
                             .join(' · ')}
@@ -690,6 +697,16 @@ export function OrderRegistry({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    {onSendOrderToCassa && order.status !== 'annullata' && (
+                      <button
+                        type="button"
+                        onClick={() => onSendOrderToCassa(order)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-orange-700 hover:bg-orange-800 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                      >
+                        <Calculator className="w-3.5 h-3.5 shrink-0" />
+                        <span>Invia in Cassa</span>
+                      </button>
+                    )}
                     {onEditOrder && (
                       <button
                         type="button"

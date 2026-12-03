@@ -1,8 +1,16 @@
-import { INITIAL_PRODUCTS } from '../data/initialProducts';
+import {
+  INITIAL_PRODUCTS,
+  buildPizzeriaPosProductsFromMenu,
+  loadLivePizzeriaPosProducts,
+} from '../data/initialProducts';
 import {
   formatSupabaseError,
   requireSupabaseClient,
 } from '../lib/supabase';
+import {
+  MENU_CONFIG_ROW_ID,
+  parseMenuConfigRow,
+} from '../utils/ordersSupabase';
 import {
   CartItem,
   CashMovement,
@@ -20,6 +28,7 @@ import {
   VatMode,
   VatRate,
 } from '../types/pos';
+import type { OrderReceipt } from '../types/pizzeria';
 import {
   calculateLineTotal,
   calculateReceiptTotals,
@@ -293,11 +302,11 @@ function appendMethodTag(noteText: string, method: PaymentMethod): string {
 
 const DEFAULT_META_BY_NAME = new Map<
   string,
-  { unit: SaleUnit; vatRate: VatRate }
+  { unit: SaleUnit; vatRate: VatRate; image?: string }
 >(
   INITIAL_PRODUCTS.map((p) => [
     p.name.trim().toLowerCase(),
-    { unit: p.unit, vatRate: p.vatRate },
+    { unit: p.unit, vatRate: p.vatRate, image: p.image },
   ])
 );
 
@@ -324,7 +333,7 @@ function mapRowToProduct(
     vatRate: meta.vatRate ?? defaultMeta?.vatRate ?? inferVatRate(category),
     active: meta.active !== undefined ? meta.active : true,
     barcode: row.codice_barre || undefined,
-    image: meta.image,
+    image: meta.image ?? defaultMeta?.image,
     stock: Number.isFinite(parsedStock) ? roundQuantity(parsedStock) : 0,
   };
 }
@@ -464,6 +473,141 @@ export async function seedDefaultProductsInSupabase(): Promise<Product[]> {
     saveMetaMap(PRODUCT_META_KEY, metaMap);
   }
 
+  return await fetchProductsFromSupabase();
+}
+
+export async function replacePizzeriaFolderWithListinoInSupabase(): Promise<Product[]> {
+  const supabase = requireSupabaseClient();
+
+  // 1. Load live Listino Pizzeria items (prefer Supabase menu_config if present, else localStorage/defaults)
+  let pizzeriaProducts = loadLivePizzeriaPosProducts();
+  try {
+    const { data: configRow } = await supabase
+      .from('orders')
+      .select('id, data')
+      .eq('id', MENU_CONFIG_ROW_ID)
+      .maybeSingle();
+    const parsedConfig = parseMenuConfigRow(
+      configRow as { id?: string | number; data?: unknown } | null
+    );
+    if (parsedConfig && parsedConfig.menuItems.length > 0) {
+      const fromRemote = buildPizzeriaPosProductsFromMenu(parsedConfig.menuItems);
+      if (fromRemote.length > 0) {
+        pizzeriaProducts = fromRemote;
+      }
+    }
+  } catch {
+    // Fallback to localStorage / INITIAL_MENU_ITEMS if orders config row is unavailable
+  }
+
+  // 2. Find all existing products in the 'Pizzeria' folder on Supabase
+  const { data: allRows, error: fetchError } = await supabase
+    .from('prodotti')
+    .select('id, nome, categoria');
+
+  if (fetchError) {
+    throw new Error(
+      formatSupabaseError(
+        fetchError,
+        'Errore lettura prodotti Pizzeria su Supabase.'
+      )
+    );
+  }
+
+  const existingPizzeriaRows = (
+    (allRows || []) as { id: string | number; nome: string; categoria: string | null }[]
+  ).filter((r) => (r.categoria || '').trim().toLowerCase() === 'pizzeria');
+
+  const metaMap = loadMetaMap<ProductLocalMeta>(PRODUCT_META_KEY);
+
+  if (existingPizzeriaRows.length > 0) {
+    const existingIds = existingPizzeriaRows.map((r) => r.id);
+
+    const { error: deleteError } = await supabase
+      .from('prodotti')
+      .delete()
+      .in('id', existingIds);
+
+    if (deleteError) {
+      // Clear FK references in dettagli_vendita (prodotto_id is nullable) and retry
+      await supabase
+        .from('dettagli_vendita')
+        .update({ prodotto_id: null })
+        .in('prodotto_id', existingIds);
+
+      const { error: retryDeleteError } = await supabase
+        .from('prodotti')
+        .delete()
+        .in('id', existingIds);
+
+      if (retryDeleteError) {
+        for (const row of existingPizzeriaRows) {
+          const { error: singleErr } = await supabase
+            .from('prodotti')
+            .delete()
+            .eq('id', row.id);
+          if (singleErr) {
+            metaMap[String(row.id)] = {
+              ...(metaMap[String(row.id)] || {}),
+              active: false,
+            };
+          } else {
+            delete metaMap[String(row.id)];
+          }
+        }
+      } else {
+        for (const id of existingIds) {
+          delete metaMap[String(id)];
+        }
+      }
+    } else {
+      for (const id of existingIds) {
+        delete metaMap[String(id)];
+      }
+    }
+  }
+
+  // 3. Insert fresh Listino Pizzeria products into category 'Pizzeria'
+  if (pizzeriaProducts.length > 0) {
+    const payloads = pizzeriaProducts.map((p) => ({
+      nome: p.name.trim(),
+      prezzo: roundCurrency(p.price),
+      categoria: 'Pizzeria',
+      codice_barre: p.barcode?.trim() || null,
+      giacenza: toDbInt(p.stock ?? 50),
+    }));
+
+    const { data: inserted, error: insertError } = await supabase
+      .from('prodotti')
+      .insert(payloads)
+      .select('id, nome');
+
+    if (insertError) {
+      throw new Error(
+        formatSupabaseError(
+          insertError,
+          'Impossibile inserire i prodotti del Listino Pizzeria su Supabase.'
+        )
+      );
+    }
+
+    const byName = new Map(
+      pizzeriaProducts.map((p) => [p.name.trim().toLowerCase(), p])
+    );
+    for (const row of (inserted || []) as { id: string | number; nome: string }[]) {
+      const def = byName.get(row.nome.trim().toLowerCase());
+      if (def) {
+        metaMap[String(row.id)] = {
+          unit: def.unit,
+          vatRate: def.vatRate,
+          active: def.active,
+          image: def.image,
+        };
+      }
+    }
+  }
+
+  saveMetaMap(PRODUCT_META_KEY, metaMap);
   return await fetchProductsFromSupabase();
 }
 
@@ -1520,6 +1664,7 @@ interface SupabaseOrderItemPayload {
   dough?: SupabaseOrderDough;
   extras?: SupabaseOrderExtra[];
   removedIngredients?: string[];
+  itemNote?: string;
 }
 
 interface SupabaseOrderPayload {
@@ -1845,6 +1990,9 @@ function mapOrderRowToLoadedComanda(
         notes.push(`Senza: ${removed.join(', ')}`);
       }
     }
+    if (typeof orderItem?.itemNote === 'string' && orderItem.itemNote.trim()) {
+      notes.push(orderItem.itemNote.trim());
+    }
 
     return {
       id: matchedProduct
@@ -1911,6 +2059,124 @@ function mapOrderRowToLoadedComanda(
     pickupTime:
       typeof data.pickupTime === 'string' ? data.pickupTime.trim() : undefined,
     total: Number.isFinite(parsedTotal) ? roundCurrency(parsedTotal) : 0,
+    items: mappedItems,
+  };
+}
+
+export function convertOrderReceiptToLoadedComanda(
+  order: OrderReceipt,
+  products: Product[]
+): LoadedComanda {
+  const productsById = new Map<string, Product>();
+  const productsByName = new Map<string, Product>();
+  for (const p of products) {
+    productsById.set(p.id, p);
+    productsByName.set(p.name.trim().toLowerCase(), p);
+  }
+
+  const mappedItems: SupabaseComandaItem[] = order.items.map((orderItem, idx) => {
+    const baseName = String(orderItem.menuItem?.name || 'Articolo Comanda').trim();
+    const variantLabel =
+      typeof orderItem.variantLabel === 'string' ? orderItem.variantLabel.trim() : '';
+    const displayName =
+      variantLabel && !baseName.toLowerCase().includes(variantLabel.toLowerCase())
+        ? `${baseName} (${variantLabel})`
+        : baseName;
+
+    const menuId = orderItem.menuItem?.id ? String(orderItem.menuItem.id) : '';
+    const matchedProduct =
+      (menuId ? productsById.get(menuId) : undefined) ||
+      productsByName.get(displayName.toLowerCase()) ||
+      productsByName.get(baseName.toLowerCase());
+
+    const category =
+      (typeof orderItem.menuItem?.category === 'string' &&
+        orderItem.menuItem.category.trim()) ||
+      matchedProduct?.category ||
+      'Pizzeria';
+
+    const vatRate: VatRate = matchedProduct?.vatRate ?? inferVatRate(category);
+    const unitPrice = roundCurrency(
+      Number.isFinite(orderItem.unitPrice)
+        ? orderItem.unitPrice
+        : orderItem.menuItem?.price ?? matchedProduct?.price ?? 0
+    );
+    const quantity = Math.max(1, Math.round(Number(orderItem.quantity) || 1));
+
+    const notes: string[] = [];
+    if (
+      orderItem.dough?.name &&
+      orderItem.dough.name.trim()
+    ) {
+      notes.push(orderItem.dough.name.trim());
+    }
+    if (Array.isArray(orderItem.extras) && orderItem.extras.length > 0) {
+      const extraNames = orderItem.extras
+        .map((ex) => (ex?.name ? ex.name.trim() : ''))
+        .filter(Boolean);
+      if (extraNames.length > 0) {
+        notes.push(`+ ${extraNames.join(', ')}`);
+      }
+    }
+    if (
+      Array.isArray(orderItem.removedIngredients) &&
+      orderItem.removedIngredients.length > 0
+    ) {
+      const removed = orderItem.removedIngredients
+        .map((s) => String(s).trim())
+        .filter(Boolean);
+      if (removed.length > 0) {
+        notes.push(`Senza: ${removed.join(', ')}`);
+      }
+    }
+    if (typeof orderItem.itemNote === 'string' && orderItem.itemNote.trim()) {
+      notes.push(orderItem.itemNote.trim());
+    }
+
+    return {
+      id: matchedProduct
+        ? matchedProduct.id
+        : `comanda-${order.id}-${menuId || idx}`,
+      name: displayName,
+      category,
+      unit: 'pz',
+      unitPrice,
+      vatRate,
+      quantityOrGrams: quantity,
+      notes,
+    };
+  });
+
+  if (order.kitchenNotes && order.kitchenNotes.trim() && mappedItems.length > 0) {
+    mappedItems[0].notes.push(`Nota comanda: ${order.kitchenNotes.trim()}`);
+  }
+
+  if (Number.isFinite(order.deliveryFee) && order.deliveryFee > 0) {
+    mappedItems.push({
+      id: `comanda-${order.id}-delivery`,
+      name: 'Consegna a domicilio',
+      category: 'Altro',
+      unit: 'pz',
+      unitPrice: roundCurrency(order.deliveryFee),
+      vatRate: 10,
+      quantityOrGrams: 1,
+      notes: [],
+    });
+  }
+
+  return {
+    orderId: order.id,
+    orderNumber: order.orderNumber || order.id.slice(0, 6).toUpperCase(),
+    status: order.status || 'nuova',
+    customerName: order.customerName?.trim() || undefined,
+    tableNumber:
+      order.tableNumber !== undefined && Number.isFinite(order.tableNumber)
+        ? order.tableNumber
+        : undefined,
+    deliveryMode: order.deliveryMode,
+    pickupDate: order.pickupDate,
+    pickupTime: order.pickupTime,
+    total: roundCurrency(order.total ?? order.subtotal ?? 0),
     items: mappedItems,
   };
 }

@@ -65,6 +65,7 @@ interface ManagerPanelProps {
   onDeleteOrder: (orderId: string) => void;
   onClearOrders: () => void;
   onPrintOrder: (order: OrderReceipt) => void;
+  onSendOrderToCassa?: (order: OrderReceipt) => void;
   onAddOrder?: () => void;
   onEditOrder?: (order: OrderReceipt) => void;
   onCloseManager: () => void;
@@ -106,6 +107,7 @@ export function ManagerPanel({
   onDeleteOrder,
   onClearOrders,
   onPrintOrder,
+  onSendOrderToCassa,
   onAddOrder,
   onEditOrder,
   onCloseManager,
@@ -503,6 +505,7 @@ export function ManagerPanel({
           onDeleteOrder={onDeleteOrder}
           onClearOrders={onClearOrders}
           onPrintOrder={onPrintOrder}
+          onSendOrderToCassa={onSendOrderToCassa}
           onAddOrder={onAddOrder}
           onEditOrder={onEditOrder}
         />

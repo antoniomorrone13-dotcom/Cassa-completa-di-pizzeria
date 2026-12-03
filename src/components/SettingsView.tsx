@@ -55,6 +55,7 @@ interface SettingsViewProps {
   onDeleteProduct: (productId: string) => void | Promise<unknown>;
   onRefreshCatalog: () => void | Promise<unknown>;
   onSeedDefaults?: () => void | Promise<unknown>;
+  onSyncPizzeriaFromListino?: () => void | Promise<unknown>;
   onUpdateStoreSettings: (settings: StoreSettings) => void;
   onImportBackup?: (data: { storeSettings?: StoreSettings }) => void;
 }
@@ -93,6 +94,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onDeleteProduct,
   onRefreshCatalog,
   onSeedDefaults,
+  onSyncPizzeriaFromListino,
   onUpdateStoreSettings,
   onImportBackup,
 }) => {
@@ -508,6 +510,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 >
                   <Plus className="w-4 h-4" />
                   <span>Carica Listino Base</span>
+                </button>
+              )}
+              {onSyncPizzeriaFromListino && (
+                <button
+                  type="button"
+                  onClick={() => void onSyncPizzeriaFromListino()}
+                  className="h-11 px-4 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-800 text-xs font-bold flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+                >
+                  <ChefHat className="w-4 h-4" />
+                  <span>Sincronizza Pizzeria da Listino</span>
                 </button>
               )}
             </div>

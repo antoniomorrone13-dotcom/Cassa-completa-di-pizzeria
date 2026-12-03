@@ -1,4 +1,6 @@
 import { Category, HardwareConnections, Product, StoreSettings } from '../types/pos';
+import type { MenuItem } from '../types/pizzeria';
+import { INITIAL_MENU_ITEMS, MENU_STORAGE_KEY } from './menuData';
 
 export const CATEGORIES: Category[] = [
   'Pane e Lievitati',
@@ -69,6 +71,68 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   connections: DEFAULT_HARDWARE_CONNECTIONS,
 };
 
+function roundCatalogPrice(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+export function buildPizzeriaPosProductsFromMenu(
+  menuItems: MenuItem[]
+): Product[] {
+  const result: Product[] = [];
+  for (const item of menuItems) {
+    if (item.hidden) continue;
+    const unit = item.priceUnit === 'kg' ? 'kg' : 'pz';
+    if (Array.isArray(item.variants) && item.variants.length > 0) {
+      for (const variant of item.variants) {
+        result.push({
+          id: `prod-listino-${item.id}-${variant.id}`,
+          name: `${item.name.trim()} (${variant.label.trim()})`,
+          category: 'Pizzeria',
+          unit,
+          price: roundCatalogPrice(Number(variant.price) || item.price),
+          vatRate: 10,
+          active: true,
+          image: item.image,
+          stock: 50,
+        });
+      }
+    } else {
+      result.push({
+        id: `prod-listino-${item.id}`,
+        name: item.name.trim(),
+        category: 'Pizzeria',
+        unit,
+        price: roundCatalogPrice(Number(item.price) || 0),
+        vatRate: 10,
+        active: true,
+        image: item.image,
+        stock: 50,
+      });
+    }
+  }
+  return result;
+}
+
+export function loadLivePizzeriaPosProducts(): Product[] {
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage.getItem(MENU_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const mapped = buildPizzeriaPosProductsFromMenu(parsed as MenuItem[]);
+          if (mapped.length > 0) {
+            return mapped;
+          }
+        }
+      }
+    } catch {
+      // ignore storage errors and fall back to INITIAL_MENU_ITEMS
+    }
+  }
+  return buildPizzeriaPosProductsFromMenu(INITIAL_MENU_ITEMS);
+}
+
 export const INITIAL_PRODUCTS: Product[] = [
   // Pane e Lievitati
   {
@@ -126,61 +190,8 @@ export const INITIAL_PRODUCTS: Product[] = [
     active: true,
   },
 
-  // Pizzeria
-  {
-    id: 'prod-pizza-margherita-taglio',
-    name: 'Pizza Margherita al Taglio',
-    category: 'Pizzeria',
-    unit: 'kg',
-    price: 13.5,
-    vatRate: 10,
-    active: true,
-  },
-  {
-    id: 'prod-pizza-diavola-taglio',
-    name: 'Pizza Diavola al Taglio',
-    category: 'Pizzeria',
-    unit: 'kg',
-    price: 15.5,
-    vatRate: 10,
-    active: true,
-  },
-  {
-    id: 'prod-pizza-patate',
-    name: 'Pizza Patate e Rosmarino',
-    category: 'Pizzeria',
-    unit: 'kg',
-    price: 14.0,
-    vatRate: 10,
-    active: true,
-  },
-  {
-    id: 'prod-pizza-mortadella',
-    name: 'Bianca Mortadella e Pistacchio',
-    category: 'Pizzeria',
-    unit: 'kg',
-    price: 17.5,
-    vatRate: 10,
-    active: true,
-  },
-  {
-    id: 'prod-pizza-tonda-margherita',
-    name: 'Pizza Tonda Margherita',
-    category: 'Pizzeria',
-    unit: 'pz',
-    price: 7.5,
-    vatRate: 10,
-    active: true,
-  },
-  {
-    id: 'prod-calzone',
-    name: 'Calzone Classico al Forno',
-    category: 'Pizzeria',
-    unit: 'pz',
-    price: 4.5,
-    vatRate: 10,
-    active: true,
-  },
+  // Pizzeria (allineata al Listino Pizzeria)
+  ...buildPizzeriaPosProductsFromMenu(INITIAL_MENU_ITEMS),
 
   // Gastronomia
   {

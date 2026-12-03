@@ -18,6 +18,7 @@ import {
   User,
   UtensilsCrossed,
   X,
+  Zap,
 } from 'lucide-react';
 import type { CartItem, DeliveryMode, OrderReceipt } from '../types/pizzeria';
 import {
@@ -63,6 +64,7 @@ interface CartPanelProps {
   }) => OrderReceipt;
   latestReceipt: OrderReceipt | null;
   onResetReceipt: () => void;
+  autoGoToCassa?: boolean;
   isDrawer?: boolean;
   onCloseDrawer?: () => void;
 }
@@ -101,10 +103,12 @@ export function CartPanel({
   onSubmitOrder,
   latestReceipt,
   onResetReceipt,
+  autoGoToCassa = false,
   isDrawer = false,
   onCloseDrawer,
 }: CartPanelProps) {
   const [serviceMode, setServiceMode] = useState<DeliveryMode | null>(null);
+  const [isSubito, setIsSubito] = useState<boolean>(false);
   const [tableNumberInput, setTableNumberInput] = useState('');
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
@@ -135,19 +139,29 @@ export function CartPanel({
 
   const todayIso = getLocalIsoDate(0, nowTick);
   const tomorrowIso = getLocalIsoDate(1, nowTick);
-  const minPickupDate = hasNextDayOnlyItems ? tomorrowIso : todayIso;
-  const effectivePickupDate = pickupDate || (hasNextDayOnlyItems ? tomorrowIso : todayIso);
+  const minPickupDate = isSubito || !hasNextDayOnlyItems ? todayIso : tomorrowIso;
+  const effectivePickupDate = isSubito
+    ? todayIso
+    : pickupDate || (hasNextDayOnlyItems ? tomorrowIso : todayIso);
   const isSameDayOrder = effectivePickupDate === todayIso;
-  const effectiveServiceMode: DeliveryMode | null = isSameDayOrder
-    ? serviceMode
-    : 'asporto';
-  const requiresTableNumber = effectiveServiceMode === 'tavolo' && isSameDayOrder;
-  const isSameDayEveningOrder = hasEveningWindowItems && isSameDayOrder;
+  const effectiveServiceMode: DeliveryMode | null = isSubito
+    ? 'asporto'
+    : isSameDayOrder
+      ? serviceMode
+      : 'asporto';
+  const requiresTableNumber = !isSubito && effectiveServiceMode === 'tavolo' && isSameDayOrder;
+  const isSameDayEveningOrder = !isSubito && hasEveningWindowItems && isSameDayOrder;
 
   const prevHasEveningRef = useRef(false);
 
   useEffect(() => {
-    if (!isSameDayOrder) {
+    if (items.length === 0) {
+      setIsSubito(false);
+    }
+  }, [items.length]);
+
+  useEffect(() => {
+    if (!isSameDayOrder && !isSubito) {
       if (serviceMode === 'tavolo') {
         setServiceMode(null);
       }
@@ -155,16 +169,22 @@ export function CartPanel({
         setTableNumberInput('');
       }
     }
-  }, [isSameDayOrder, serviceMode, tableNumberInput]);
+  }, [isSameDayOrder, isSubito, serviceMode, tableNumberInput]);
 
   useEffect(() => {
+    if (isSubito) {
+      if (pickupDate !== todayIso) {
+        setPickupDate(todayIso);
+      }
+      return;
+    }
     if (hasNextDayOnlyItems && (!pickupDate || pickupDate < tomorrowIso)) {
       setPickupDate(tomorrowIso);
       setFormError('');
     } else if (items.length > 0 && (!pickupDate || pickupDate < todayIso)) {
       setPickupDate(todayIso);
     }
-  }, [hasNextDayOnlyItems, items.length, pickupDate, todayIso, tomorrowIso]);
+  }, [hasNextDayOnlyItems, isSubito, items.length, pickupDate, todayIso, tomorrowIso]);
 
   useEffect(() => {
     if (hasEveningWindowItems && !prevHasEveningRef.current) {
@@ -261,6 +281,30 @@ export function CartPanel({
     const currentTodayIso = getLocalIsoDate(0, now);
     const currentTomorrowIso = getLocalIsoDate(1, now);
 
+    if (isSubito) {
+      setFormError('');
+      const formattedToday = formatPickupDateLabel(currentTodayIso, now);
+      onSubmitOrder({
+        deliveryMode: 'asporto',
+        tableNumber: undefined,
+        name: customerName.trim() || 'Cliente',
+        phone: customerPhone.trim(),
+        pickupDate: formattedToday,
+        pickupDateIso: currentTodayIso,
+        pickupTime: 'SUBITO',
+        sameDayCallRequired: false,
+      });
+      setIsSubito(false);
+      setServiceMode(null);
+      setTableNumberInput('');
+      setCustomerName('');
+      setCustomerPhone('');
+      setPickupDate('');
+      setPickupTime('');
+      setSameDayCallConfirmed(false);
+      return;
+    }
+
     if (!effectivePickupDate || effectivePickupDate < currentTodayIso) {
       setNowTick(now);
       setPickupDate(currentTodayIso);
@@ -284,7 +328,7 @@ export function CartPanel({
       : 'asporto';
 
     if (!resolvedServiceMode) {
-      setFormError('Seleziona obbligatoriamente Tavolo oppure Asporto.');
+      setFormError('Seleziona obbligatoriamente Tavolo, Asporto oppure SUBITO.');
       return;
     }
 
@@ -372,6 +416,7 @@ export function CartPanel({
       pickupTime: pickupTime.trim(),
       sameDayCallRequired: isSameDayEveningOrder,
     });
+    setIsSubito(false);
     setServiceMode(null);
     setTableNumberInput('');
     setCustomerName('');
@@ -536,7 +581,14 @@ export function CartPanel({
             <div className="flex justify-between text-zinc-600 gap-4">
               <span>Giorno e ora prenotazione</span>
               <span className="font-mono font-semibold text-zinc-900 text-right">
-                {[latestReceipt.pickupDate, latestReceipt.pickupTime ? `ore ${latestReceipt.pickupTime}` : null]
+                {[
+                  latestReceipt.pickupDate,
+                  latestReceipt.pickupTime
+                    ? latestReceipt.pickupTime.toUpperCase() === 'SUBITO'
+                      ? 'SUBITO'
+                      : `ore ${latestReceipt.pickupTime}`
+                    : null,
+                ]
                   .filter(Boolean)
                   .join(' · ')}
               </span>
@@ -857,26 +909,29 @@ export function CartPanel({
               />
             </div>
 
-            {/* Service Type: ask Tavolo or Asporto ONLY for same-day orders; otherwise auto Asporto */}
+            {/* Service Type: Tavolo, Asporto, or highlighted SUBITO */}
             <div className="pt-2 border-t border-zinc-200 space-y-2.5">
-              {isSameDayOrder ? (
+              {isSameDayOrder || isSubito ? (
                 <>
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-xs font-semibold text-zinc-900">
-                      Servizio per oggi <span className="text-red-700">*</span>
+                      Servizio <span className="text-red-700">*</span>
                     </p>
-                    <span className="text-[11px] text-zinc-500">Obbligatorio</span>
+                    <span className="text-[11px] text-zinc-500">
+                      {isSubito ? 'Immediato (SUBITO)' : 'Scegli modalità'}
+                    </span>
                   </div>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-3 gap-1.5">
                     <button
                       type="button"
                       onClick={() => {
+                        setIsSubito(false);
                         setServiceMode('tavolo');
                         setFormError('');
                       }}
-                      aria-pressed={serviceMode === 'tavolo'}
-                      className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
-                        serviceMode === 'tavolo'
+                      aria-pressed={!isSubito && serviceMode === 'tavolo'}
+                      className={`flex items-center justify-center gap-1 py-2.5 px-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
+                        !isSubito && serviceMode === 'tavolo'
                           ? 'bg-red-700 border-red-700 text-white'
                           : 'bg-white border-zinc-300 text-zinc-800 hover:border-zinc-400'
                       }`}
@@ -888,18 +943,40 @@ export function CartPanel({
                     <button
                       type="button"
                       onClick={() => {
+                        setIsSubito(false);
                         setServiceMode('asporto');
                         setFormError('');
                       }}
-                      aria-pressed={serviceMode === 'asporto'}
-                      className={`flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
-                        serviceMode === 'asporto'
+                      aria-pressed={!isSubito && serviceMode === 'asporto'}
+                      className={`flex items-center justify-center gap-1 py-2.5 px-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
+                        !isSubito && serviceMode === 'asporto'
                           ? 'bg-red-700 border-red-700 text-white'
                           : 'bg-white border-zinc-300 text-zinc-800 hover:border-zinc-400'
                       }`}
                     >
                       <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
                       <span>Asporto</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsSubito(true);
+                        setServiceMode('asporto');
+                        setPickupDate(todayIso);
+                        setPickupTime('');
+                        setSameDayCallConfirmed(false);
+                        setFormError('');
+                      }}
+                      aria-pressed={isSubito}
+                      className={`flex items-center justify-center gap-1 py-2.5 px-2 rounded-lg border-2 text-xs font-extrabold tracking-wide transition-all whitespace-nowrap ${
+                        isSubito
+                          ? 'bg-amber-500 border-amber-600 text-white shadow-sm ring-2 ring-amber-300'
+                          : 'bg-amber-100 border-amber-500 text-amber-950 hover:bg-amber-200'
+                      }`}
+                    >
+                      <Zap className="w-3.5 h-3.5 shrink-0" />
+                      <span>SUBITO</span>
                     </button>
                   </div>
 
@@ -964,19 +1041,45 @@ export function CartPanel({
                   )}
                 </>
               ) : (
-                <div className="rounded-lg border border-zinc-200 bg-white px-3 py-2 flex items-center justify-between gap-2 text-xs">
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-zinc-900">
-                    <ShoppingBag className="w-3.5 h-3.5 text-red-700 shrink-0" />
-                    <span>Servizio: Asporto</span>
-                  </span>
-                  <span className="text-[11px] text-zinc-500">
-                    Automatico per altri giorni
-                  </span>
+                <div className="space-y-2">
+                  <div className="rounded-lg border border-zinc-200 bg-white px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-zinc-900">
+                      <ShoppingBag className="w-3.5 h-3.5 text-red-700 shrink-0" />
+                      <span>Servizio: Asporto</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsSubito(true);
+                        setServiceMode('asporto');
+                        setPickupDate(todayIso);
+                        setPickupTime('');
+                        setSameDayCallConfirmed(false);
+                        setFormError('');
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border-2 border-amber-500 bg-amber-100 hover:bg-amber-200 text-amber-950 text-[11px] font-extrabold tracking-wide whitespace-nowrap"
+                    >
+                      <Zap className="w-3 h-3 shrink-0" />
+                      <span>SUBITO</span>
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
 
-            {/* Orario a intervalli di 15 minuti */}
+            {/* Orario a intervalli di 15 minuti (bypassed in modalità SUBITO) */}
+            {isSubito ? (
+              <div className="pt-2 border-t border-zinc-200">
+                <div className="rounded-lg border-2 border-amber-400 bg-amber-50 px-3 py-2.5 flex items-center justify-between gap-2 text-xs text-amber-950">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Zap className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span className="font-semibold leading-snug">
+                      Comanda SUBITO attiva: orario e telefono non obbligatori (valida anche fuori orario).
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ) : (
             <div className="space-y-2 pt-2 border-t border-zinc-200">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-800">
@@ -1120,6 +1223,7 @@ export function CartPanel({
                 </p>
               )}
             </div>
+            )}
 
             {/* Same-day phone call requirement for Panzerotti & Patatine */}
             {isSameDayEveningOrder && (
@@ -1154,25 +1258,35 @@ export function CartPanel({
               </div>
             )}
 
-            {/* Mandatory Phone + Customer Name */}
+            {/* Phone (optional when SUBITO) + Customer Name */}
             <div className="space-y-2 pt-2 border-t border-zinc-200">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-800">
                   <User className="w-3.5 h-3.5 text-zinc-500" />
                   <span>Dati cliente</span>
                 </span>
-                <span className="text-[11px] text-zinc-500">Telefono obblig.</span>
+                <span className="text-[11px] text-zinc-500">
+                  {isSubito ? 'Tutto opzionale' : 'Telefono obblig.'}
+                </span>
               </div>
               <input
                 type="tel"
-                required
+                required={!isSubito}
                 value={customerPhone}
                 onChange={(e) => {
                   setCustomerPhone(e.target.value);
                   setFormError('');
                 }}
-                placeholder="Numero di telefono * (obbligatorio)"
-                aria-label="Numero di telefono obbligatorio"
+                placeholder={
+                  isSubito
+                    ? 'Numero di telefono (opzionale)'
+                    : 'Numero di telefono * (obbligatorio)'
+                }
+                aria-label={
+                  isSubito
+                    ? 'Numero di telefono opzionale'
+                    : 'Numero di telefono obbligatorio'
+                }
                 className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-mono text-zinc-900 placeholder:font-sans placeholder:text-zinc-400 focus:border-red-700 focus:outline-none"
               />
               <input
@@ -1207,7 +1321,9 @@ export function CartPanel({
               <div className="flex justify-between">
                 <span>Servizio</span>
                 <span className="font-semibold text-zinc-900">
-                  {effectiveServiceMode === 'tavolo'
+                  {isSubito
+                    ? 'Asporto · SUBITO'
+                    : effectiveServiceMode === 'tavolo'
                     ? requiresTableNumber
                       ? tableNumberInput.trim()
                         ? `Tavolo n. ${tableNumberInput.trim()}`
@@ -1236,7 +1352,9 @@ export function CartPanel({
               type="submit"
               className="w-full py-3 px-4 rounded-lg bg-red-700 hover:bg-red-800 text-white text-sm font-semibold transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700"
             >
-              Invia Comanda · {formatEuro(total)}
+              {autoGoToCassa
+                ? `Chiudi Comanda e Vai in Cassa · ${formatEuro(total)}`
+                : `Invia Comanda · ${formatEuro(total)}`}
             </button>
           </div>
         </form>

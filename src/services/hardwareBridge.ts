@@ -725,6 +725,203 @@ export async function sendReceiptToRt(
   }
 }
 
+export interface CorrispettiviClosurePayload {
+  sessionId: string;
+  aperturaOra: string;
+  businessDayLabel: string;
+  receiptsCount: number;
+  voidedCount: number;
+  totalGross: number;
+  cashExpected: number;
+  cashCounted: number;
+  cashDifference: number;
+  cardTotal: number;
+  vatMode: 'ventilata' | 'analitica';
+}
+
+function buildEscPosCorrispettiviBytes(
+  payload: CorrispettiviClosurePayload,
+  storeSettings: StoreSettings
+): Uint8Array {
+  const encoder = new TextEncoder();
+  const chunks: number[] = [];
+  const pushBytes = (...bytes: number[]) => chunks.push(...bytes);
+  const pushText = (text: string) => {
+    const encoded = encoder.encode(text);
+    for (let i = 0; i < encoded.length; i += 1) {
+      chunks.push(encoded[i]);
+    }
+  };
+
+  pushBytes(0x1b, 0x40);
+  pushBytes(0x1b, 0x61, 0x01);
+  pushBytes(0x1b, 0x45, 0x01);
+  pushText(`${storeSettings.storeName}\n`);
+  pushText('CHIUSURA GIORNALIERA / CORRISPETTIVI\n');
+  pushBytes(0x1b, 0x45, 0x00);
+  pushText(`${storeSettings.vatNumber}\n`);
+  pushText(`Giornata: ${payload.businessDayLabel}\n`);
+  pushText('--------------------------------\n');
+  pushBytes(0x1b, 0x61, 0x00);
+  pushText(`Scontrini emessi: ${payload.receiptsCount}\n`);
+  pushText(`Scontrini annullati: ${payload.voidedCount}\n`);
+  pushText(`Regime: ${payload.vatMode === 'ventilata' ? 'Ventilazione IVA (VI)' : 'Analitica'}\n`);
+  pushText(`Totale Corrispettivi: ${formatCurrency(payload.totalGross)}\n`);
+  pushText(`Incasso POS / Carte: ${formatCurrency(payload.cardTotal)}\n`);
+  pushText(`Contanti Attesi: ${formatCurrency(payload.cashExpected)}\n`);
+  pushText(`Contanti Contati: ${formatCurrency(payload.cashCounted)}\n`);
+  pushText(`Differenza Cassetto: ${formatCurrency(payload.cashDifference)}\n`);
+  pushText('\n\n\n');
+  pushBytes(0x1d, 0x56, 0x42, 0x00);
+
+  return new Uint8Array(chunks);
+}
+
+function buildEpsonCorrispettiviXml(
+  payload: CorrispettiviClosurePayload,
+  storeSettings: StoreSettings
+): string {
+  const lines = [
+    '<text align="center"/>',
+    `<text smooth="true" dh="true" dw="true">${escapeXml(storeSettings.storeName)}&#10;</text>`,
+    '<text dh="false" dw="false" em="true">CHIUSURA FISCALE / INVIO CORRISPETTIVI&#10;</text>',
+    `<text em="false">${escapeXml(storeSettings.vatNumber)}&#10;</text>`,
+    `<text>Giornata: ${escapeXml(payload.businessDayLabel)}&#10;</text>`,
+    '<text>--------------------------------&#10;</text>',
+    '<text align="left"/>',
+    `<text>Scontrini validi: ${payload.receiptsCount} (annullati: ${payload.voidedCount})&#10;</text>`,
+    `<text em="true" dh="true">TOTALE CORRISPETTIVI: ${escapeXml(formatCurrency(payload.totalGross))}&#10;</text>`,
+    `<text em="false" dh="false">POS / Carte: ${escapeXml(formatCurrency(payload.cardTotal))}&#10;</text>`,
+    `<text>Contanti Attesi: ${escapeXml(formatCurrency(payload.cashExpected))}&#10;</text>`,
+    `<text>Contanti Contati: ${escapeXml(formatCurrency(payload.cashCounted))}&#10;</text>`,
+    `<text>Differenza: ${escapeXml(formatCurrency(payload.cashDifference))}&#10;</text>`,
+    '<feed line="3"/>',
+    '<cut type="feed"/>',
+  ];
+
+  return `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+  <s:Body>
+    <epos-print xmlns="http://www.epson-pos.com/schemas/2011/03/epos-print">
+      ${lines.join('\n      ')}
+    </epos-print>
+  </s:Body>
+</s:Envelope>`;
+}
+
+export async function sendCorrispettiviClosureToRt(
+  config: RtConfig,
+  payload: CorrispettiviClosurePayload,
+  storeSettings: StoreSettings
+): Promise<DispatchResult> {
+  if (!config.enabled) {
+    return {
+      ok: false,
+      message:
+        'Registratore di Cassa (RT) non attivo nelle Impostazioni: attiva il collegamento RT per inviare automaticamente i corrispettivi.',
+    };
+  }
+
+  if (config.protocol === 'system-print') {
+    window.setTimeout(() => {
+      try {
+        window.print();
+      } catch {
+        // ignore iframe print restrictions
+      }
+    }, 150);
+    return {
+      ok: true,
+      message: 'Stampa chiusura fiscale e corrispettivi inviata al driver di sistema.',
+    };
+  }
+
+  if (config.protocol === 'web-serial') {
+    try {
+      const bytes = buildEscPosCorrispettiviBytes(payload, storeSettings);
+      await writeSerialBytes('rt', config.serialBaudRate || 9600, bytes);
+      return {
+        ok: true,
+        message: 'Chiusura e invio corrispettivi trasmessi al Registratore RT via USB/Seriale.',
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Errore comunicazione seriale con il Registratore RT per invio corrispettivi.',
+      };
+    }
+  }
+
+  let url: URL;
+  try {
+    url = validateHttpUrl(config.endpointUrl);
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'URL Registratore di Cassa non valido.',
+    };
+  }
+
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 12000);
+
+  try {
+    const isEpson = config.protocol === 'epson-epos-xml';
+    const response = await fetch(url.toString(), {
+      method: 'POST',
+      headers: {
+        'Content-Type': isEpson ? 'text/xml; charset=utf-8' : 'application/json',
+      },
+      body: isEpson
+        ? buildEpsonCorrispettiviXml(payload, storeSettings)
+        : JSON.stringify({
+            type: 'Z_CLOSURE_CORRISPETTIVI',
+            action: 'INVIO_CORRISPETTIVI',
+            timestamp: new Date().toISOString(),
+            store: {
+              name: storeSettings.storeName,
+              address: storeSettings.address,
+              vatNumber: storeSettings.vatNumber,
+            },
+            session: payload,
+          }),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      return {
+        ok: false,
+        message: `Registratore RT HTTP ${response.status}${errText ? `: ${errText.slice(0, 120)}` : ''}`,
+      };
+    }
+
+    return {
+      ok: true,
+      message: 'Corrispettivi inviati e chiusura registrata su Cassa RT.',
+    };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return {
+        ok: false,
+        message: 'Timeout invio corrispettivi al Registratore RT (12s).',
+      };
+    }
+    return {
+      ok: false,
+      message:
+        err instanceof Error
+          ? `Impossibile raggiungere il Registratore RT (${err.message}).`
+          : 'Impossibile raggiungere il Registratore RT.',
+    };
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+}
+
 export async function testHardwareEndpoint(
   endpointUrl: string,
   label: string

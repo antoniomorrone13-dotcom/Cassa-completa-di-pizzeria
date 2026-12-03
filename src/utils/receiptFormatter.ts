@@ -36,7 +36,14 @@ export function formatReceiptPlainText(receipt: OrderReceipt): string {
   ];
 
   if (receipt.pickupDate || receipt.pickupTime) {
-    const when = [receipt.pickupDate, receipt.pickupTime ? `ore ${receipt.pickupTime}` : null]
+    const when = [
+      receipt.pickupDate,
+      receipt.pickupTime
+        ? receipt.pickupTime.toUpperCase() === 'SUBITO'
+          ? 'SUBITO'
+          : `ore ${receipt.pickupTime}`
+        : null,
+    ]
       .filter(Boolean)
       .join(' · ');
     lines.push(`RITIRO: ${when}`);
@@ -231,7 +238,14 @@ export function buildPrintableReceiptHtml(receipt: OrderReceipt): string {
   ${
     receipt.pickupDate || receipt.pickupTime
       ? `<div><strong>RITIRO: ${escapeHtml(
-          [receipt.pickupDate, receipt.pickupTime ? `ore ${receipt.pickupTime}` : null]
+          [
+            receipt.pickupDate,
+            receipt.pickupTime
+              ? receipt.pickupTime.toUpperCase() === 'SUBITO'
+                ? 'SUBITO'
+                : `ore ${receipt.pickupTime}`
+              : null,
+          ]
             .filter(Boolean)
             .join(' · ')
         )}</strong></div>`

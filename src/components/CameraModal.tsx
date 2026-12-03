@@ -115,6 +115,10 @@ export function CameraModal({
             },
             audio: false,
           });
+          candidates.push({
+            video: { deviceId: { exact: preferredDeviceId } },
+            audio: false,
+          });
         }
         candidates.push({
           video: {
@@ -125,9 +129,26 @@ export function CameraModal({
           audio: false,
         });
         candidates.push({
+          video: {
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+          },
+          audio: false,
+        });
+        candidates.push({
           video: true,
           audio: false,
         });
+
+        const enumeratedList = await refreshCameraList();
+        for (const dev of enumeratedList) {
+          if (dev.deviceId && dev.deviceId !== preferredDeviceId) {
+            candidates.push({
+              video: { deviceId: { exact: dev.deviceId } },
+              audio: false,
+            });
+          }
+        }
 
         let stream: MediaStream | null = null;
         let lastErr: unknown = null;
@@ -138,6 +159,14 @@ export function CameraModal({
             break;
           } catch (err) {
             lastErr = err;
+            const errName = (err as { name?: string })?.name ?? '';
+            if (
+              errName === 'NotAllowedError' ||
+              errName === 'PermissionDeniedError' ||
+              errName === 'SecurityError'
+            ) {
+              break;
+            }
           }
         }
 
@@ -149,6 +178,10 @@ export function CameraModal({
 
         const videoEl = videoRef.current;
         if (videoEl) {
+          videoEl.muted = true;
+          videoEl.playsInline = true;
+          videoEl.setAttribute('playsinline', 'true');
+          videoEl.setAttribute('muted', 'true');
           videoEl.srcObject = stream;
           try {
             await videoEl.play();
