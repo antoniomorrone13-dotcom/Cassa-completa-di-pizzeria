@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Calendar, Check, Clock, Minus, Phone, Plus, Scale, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Calendar, Check, Clock, Minus, Phone, Plus, RotateCcw, Scale, X } from 'lucide-react';
 import type { DoughOption, ExtraTopping, MenuItem, MenuVariant } from '../types/pizzeria';
 import {
   BRAND_PHONE,
@@ -15,6 +15,11 @@ import {
   isEveningWindowItem,
   isNextDayBookingItem,
 } from '../data/menuData';
+import {
+  clearPizzaModalDraft,
+  loadPizzaModalDraft,
+  savePizzaModalDraft,
+} from '../utils/orderDraftStorage';
 import { AllergenInlineList } from './AllergenBadge';
 import { MenuArtwork } from './MenuArtwork';
 
@@ -52,42 +57,133 @@ export function PizzaModal({
   const [selectedVariant, setSelectedVariant] = useState<MenuVariant | null>(null);
   const [weightInput, setWeightInput] = useState<string>(String(MIN_WEIGHT_GRAMS));
   const [tegliaMode, setTegliaMode] = useState<'intera' | 'mista'>('intera');
-  const [secondHalfTeglia, setSecondHalfTeglia] = useState<MenuItem | null>(null);
+  const [secondHalfTegliaId, setSecondHalfTegliaId] = useState<string | null>(null);
   const [removedIngredients, setRemovedIngredients] = useState<string[]>([]);
-  const [selectedExtras, setSelectedExtras] = useState<ExtraTopping[]>([]);
+  const [selectedExtraIds, setSelectedExtraIds] = useState<string[]>([]);
   const [quantity, setQuantity] = useState(1);
   const [itemNote, setItemNote] = useState('');
 
+  const initializedItemIdRef = useRef<string | null>(null);
+  const justHydratedRef = useRef<boolean>(false);
+
+  const itemId = item?.id ?? null;
+
   useEffect(() => {
-    if (item) {
+    if (!item || !itemId) {
+      initializedItemIdRef.current = null;
+      return;
+    }
+
+    // Only hydrate when opening the modal or switching to a different item.
+    // Never reset local edits when background timers or menu sync update references.
+    if (initializedItemIdRef.current === itemId) {
+      return;
+    }
+
+    initializedItemIdRef.current = itemId;
+    justHydratedRef.current = true;
+
+    const draft = loadPizzaModalDraft(itemId);
+    const defaultVariant =
+      item.variants && item.variants.length > 0 ? item.variants[0] : null;
+    const defaultOtherTeglia =
+      tegliaOptions.find((t) => t.id !== itemId)?.id ?? null;
+
+    if (draft) {
+      const matchedDough =
+        DOUGH_OPTIONS.find((d) => d.id === draft.doughId) ?? DOUGH_OPTIONS[0];
+      const matchedVariant =
+        draft.variantId && item.variants
+          ? item.variants.find((v) => v.id === draft.variantId) ?? defaultVariant
+          : defaultVariant;
+      setSelectedDough(matchedDough);
+      setSelectedVariant(matchedVariant);
+      setWeightInput(draft.weightInput ?? String(MIN_WEIGHT_GRAMS));
+      setTegliaMode(draft.tegliaMode === 'mista' ? 'mista' : 'intera');
+      setSecondHalfTegliaId(draft.secondHalfTegliaId ?? defaultOtherTeglia);
+      setRemovedIngredients(
+        Array.isArray(draft.removedIngredients) ? draft.removedIngredients : []
+      );
+      setSelectedExtraIds(
+        Array.isArray(draft.selectedExtraIds) ? draft.selectedExtraIds : []
+      );
+      setQuantity(
+        typeof draft.quantity === 'number' && draft.quantity >= 1
+          ? Math.min(20, draft.quantity)
+          : 1
+      );
+      setItemNote(typeof draft.itemNote === 'string' ? draft.itemNote : '');
+    } else {
       setSelectedDough(DOUGH_OPTIONS[0]);
-      setSelectedVariant(item.variants && item.variants.length > 0 ? item.variants[0] : null);
+      setSelectedVariant(defaultVariant);
       setWeightInput(String(MIN_WEIGHT_GRAMS));
       setTegliaMode('intera');
-      const otherTeglia = tegliaOptions.find((t) => t.id !== item.id) ?? null;
-      setSecondHalfTeglia(otherTeglia);
+      setSecondHalfTegliaId(defaultOtherTeglia);
       setRemovedIngredients([]);
-      setSelectedExtras([]);
+      setSelectedExtraIds([]);
       setQuantity(1);
       setItemNote('');
     }
-  }, [item, tegliaOptions]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [itemId]);
 
   useEffect(() => {
-    if (!item) return;
+    if (!itemId || initializedItemIdRef.current !== itemId) return;
+    if (justHydratedRef.current) {
+      justHydratedRef.current = false;
+      return;
+    }
+    savePizzaModalDraft(itemId, {
+      doughId: selectedDough.id,
+      variantId: selectedVariant?.id ?? null,
+      weightInput,
+      tegliaMode,
+      secondHalfTegliaId,
+      removedIngredients,
+      selectedExtraIds,
+      quantity,
+      itemNote,
+    });
+  }, [
+    itemId,
+    selectedDough,
+    selectedVariant,
+    weightInput,
+    tegliaMode,
+    secondHalfTegliaId,
+    removedIngredients,
+    selectedExtraIds,
+    quantity,
+    itemNote,
+  ]);
+
+  useEffect(() => {
+    if (!itemId) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [item, onClose]);
+  }, [itemId, onClose]);
+
+  const otherTeglie = useMemo(
+    () => (item ? tegliaOptions.filter((t) => t.id !== item.id) : []),
+    [item, tegliaOptions]
+  );
+
+  const secondHalfTeglia = useMemo(
+    () =>
+      otherTeglie.find((t) => t.id === secondHalfTegliaId) ??
+      otherTeglie[0] ??
+      null,
+    [otherTeglie, secondHalfTegliaId]
+  );
 
   if (!item) return null;
 
   const baseList = item.baseIngredients ?? [];
   const hasVariants = Boolean(item.variants && item.variants.length > 0);
   const isWeightBased = item.priceUnit === 'kg';
-  const otherTeglie = tegliaOptions.filter((t) => t.id !== item.id);
   const isTeglia = item.category === 'Teglie Focaccia' && otherTeglie.length > 0;
 
   const isPizzaOrCalzone =
@@ -131,6 +227,10 @@ export function PizzaModal({
           price: Math.round(extra.price * extrasMultiplier * 100) / 100,
         }));
 
+  const selectedExtras: ExtraTopping[] = availableExtras.filter((extra) =>
+    selectedExtraIds.includes(extra.id)
+  );
+
   const toggleBaseIngredient = (ingredient: string) => {
     setRemovedIngredients((prev) =>
       prev.includes(ingredient)
@@ -140,11 +240,26 @@ export function PizzaModal({
   };
 
   const toggleExtra = (extra: ExtraTopping) => {
-    setSelectedExtras((prev) =>
-      prev.some((e) => e.id === extra.id)
-        ? prev.filter((e) => e.id !== extra.id)
-        : [...prev, extra]
+    setSelectedExtraIds((prev) =>
+      prev.includes(extra.id)
+        ? prev.filter((id) => id !== extra.id)
+        : [...prev, extra.id]
     );
+  };
+
+  const handleResetItemDraft = () => {
+    clearPizzaModalDraft(item.id);
+    setSelectedDough(DOUGH_OPTIONS[0]);
+    setSelectedVariant(
+      item.variants && item.variants.length > 0 ? item.variants[0] : null
+    );
+    setWeightInput(String(MIN_WEIGHT_GRAMS));
+    setTegliaMode('intera');
+    setSecondHalfTegliaId(otherTeglie[0]?.id ?? null);
+    setRemovedIngredients([]);
+    setSelectedExtraIds([]);
+    setQuantity(1);
+    setItemNote('');
   };
 
   const parsedWeightGrams = Number(weightInput.trim());
@@ -194,6 +309,12 @@ export function PizzaModal({
   const baseStep = showBaseRemoval ? sectionStep++ : 0;
   const extrasStep = availableExtras.length > 0 ? sectionStep++ : 0;
 
+  const hasCustomizations =
+    removedIngredients.length > 0 ||
+    selectedExtraIds.length > 0 ||
+    itemNote.trim().length > 0 ||
+    quantity > 1;
+
   const handleConfirm = () => {
     if (!isWeightValid) return;
     onAddToCart({
@@ -232,14 +353,27 @@ export function PizzaModal({
               {item.name}
             </h2>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Chiudi scheda prodotto"
-            className="p-2 min-w-[40px] min-h-[40px] rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition-colors flex items-center justify-center shrink-0 focus-visible:outline-2 focus-visible:outline-red-700"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {hasCustomizations && (
+              <button
+                type="button"
+                onClick={handleResetItemDraft}
+                title="Ripristina modifiche di questo articolo"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 text-xs font-medium text-zinc-700 transition-colors focus-visible:outline-2 focus-visible:outline-red-700"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Ripristina</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Chiudi scheda prodotto"
+              className="p-2 min-w-[40px] min-h-[40px] rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition-colors flex items-center justify-center shrink-0 focus-visible:outline-2 focus-visible:outline-red-700"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Scrollable Content */}
@@ -321,7 +455,7 @@ export function PizzaModal({
                   onClick={() => {
                     setTegliaMode('mista');
                     if (!secondHalfTeglia && otherTeglie.length > 0) {
-                      setSecondHalfTeglia(otherTeglie[0]);
+                      setSecondHalfTegliaId(otherTeglie[0].id);
                     }
                   }}
                   aria-pressed={tegliaMode === 'mista'}
@@ -359,7 +493,7 @@ export function PizzaModal({
                         <button
                           key={opt.id}
                           type="button"
-                          onClick={() => setSecondHalfTeglia(opt)}
+                          onClick={() => setSecondHalfTegliaId(opt.id)}
                           aria-pressed={active}
                           className={`px-3 py-2.5 rounded-lg border text-left transition-colors flex items-center justify-between gap-2 focus-visible:outline-2 focus-visible:outline-red-700 ${
                             active

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Minus, Plus, Trash2, X } from 'lucide-react';
 import type {
   CartItem,
@@ -16,6 +16,11 @@ import {
   formatWeightLabel,
   generateQuarterHourSlots,
 } from '../data/menuData';
+import {
+  clearAllOrderEditorItemDrafts,
+  loadOrderEditorItemDraft,
+  saveOrderEditorItemDraft,
+} from '../utils/orderDraftStorage';
 
 interface OrderEditorModalProps {
   isOpen: boolean;
@@ -96,16 +101,31 @@ export function OrderEditorModal({
   const [selectedMenuId, setSelectedMenuId] = useState<string>('');
   const [selectedVariantId, setSelectedVariantId] = useState<string>('');
   const [weightGrams, setWeightGrams] = useState<number>(MIN_WEIGHT_GRAMS);
+  const [newRemovedIngredients, setNewRemovedIngredients] = useState<string[]>([]);
   const [selectedExtraIds, setSelectedExtraIds] = useState<string[]>([]);
   const [newQty, setNewQty] = useState<number>(1);
   const [newItemNote, setNewItemNote] = useState<string>('');
 
+  const initializedSessionKeyRef = useRef<string | null>(null);
+  const justHydratedItemRef = useRef<boolean>(false);
+
   const allSlots = useMemo(() => generateQuarterHourSlots(11, 30, 23, 0), []);
   const todayIso = getLocalIsoDate(0);
   const isToday = pickupDateIso === todayIso;
+  const sessionKey = isOpen ? (order?.id ?? '__new__') : null;
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !sessionKey) {
+      initializedSessionKeyRef.current = null;
+      return;
+    }
+
+    // Only hydrate when the editor opens or switches to a different order.
+    // Background menu/order updates must NEVER reset current edits.
+    if (initializedSessionKeyRef.current === sessionKey) {
+      return;
+    }
+    initializedSessionKeyRef.current = sessionKey;
 
     if (order) {
       setItems(order.items);
@@ -132,13 +152,29 @@ export function OrderEditorModal({
 
     const defaultItem = visibleMenu[0];
     setMenuSearchFilter('');
-    setSelectedMenuId(defaultItem?.id ?? '');
-    setSelectedVariantId(defaultItem?.variants?.[0]?.id ?? '');
-    setWeightGrams(MIN_WEIGHT_GRAMS);
-    setSelectedExtraIds([]);
-    setNewQty(1);
-    setNewItemNote('');
-  }, [isOpen, order, visibleMenu]);
+    if (defaultItem) {
+      const itemDraft = loadOrderEditorItemDraft(defaultItem.id);
+      justHydratedItemRef.current = true;
+      setSelectedMenuId(defaultItem.id);
+      setSelectedVariantId(
+        itemDraft?.variantId ?? defaultItem.variants?.[0]?.id ?? ''
+      );
+      setWeightGrams(itemDraft?.weightGrams ?? MIN_WEIGHT_GRAMS);
+      setNewRemovedIngredients(itemDraft?.removedIngredients ?? []);
+      setSelectedExtraIds(itemDraft?.selectedExtraIds ?? []);
+      setNewQty(itemDraft?.quantity ?? 1);
+      setNewItemNote(itemDraft?.itemNote ?? '');
+    } else {
+      setSelectedMenuId('');
+      setSelectedVariantId('');
+      setWeightGrams(MIN_WEIGHT_GRAMS);
+      setNewRemovedIngredients([]);
+      setSelectedExtraIds([]);
+      setNewQty(1);
+      setNewItemNote('');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, sessionKey]);
 
   useEffect(() => {
     if (!isToday && deliveryMode === 'tavolo') {
@@ -201,18 +237,46 @@ export function OrderEditorModal({
     }));
   }, [activeMenuItem, extraToppings, panzerottoExtras]);
 
+  useEffect(() => {
+    if (!isOpen || !activeMenuItem) return;
+    if (justHydratedItemRef.current) {
+      justHydratedItemRef.current = false;
+      return;
+    }
+    saveOrderEditorItemDraft(activeMenuItem.id, {
+      variantId: selectedVariantId,
+      weightGrams,
+      removedIngredients: newRemovedIngredients,
+      selectedExtraIds,
+      quantity: newQty,
+      itemNote: newItemNote,
+    });
+  }, [
+    isOpen,
+    activeMenuItem,
+    selectedVariantId,
+    weightGrams,
+    newRemovedIngredients,
+    selectedExtraIds,
+    newQty,
+    newItemNote,
+  ]);
+
   if (!isOpen) return null;
 
   const effectiveDeliveryMode: DeliveryMode = isToday ? deliveryMode : 'asporto';
 
   const handleSelectMenuItem = (id: string) => {
+    justHydratedItemRef.current = true;
     setSelectedMenuId(id);
     const found = visibleMenu.find((m) => m.id === id);
-    setSelectedVariantId(found?.variants?.[0]?.id ?? '');
-    setWeightGrams(MIN_WEIGHT_GRAMS);
-    setSelectedExtraIds([]);
-    setNewQty(1);
-    setNewItemNote('');
+    const saved = loadOrderEditorItemDraft(id);
+    setSelectedVariantId(saved?.variantId ?? found?.variants?.[0]?.id ?? '');
+    setWeightGrams(saved?.weightGrams ?? MIN_WEIGHT_GRAMS);
+    setNewRemovedIngredients(saved?.removedIngredients ?? []);
+    setSelectedExtraIds(saved?.selectedExtraIds ?? []);
+    setNewQty(saved?.quantity ?? 1);
+    setNewItemNote(saved?.itemNote ?? '');
   };
 
   const handleAddArticle = () => {
@@ -234,31 +298,33 @@ export function OrderEditorModal({
           ? '40x60 Intera'
           : undefined;
 
+    const baseListForActive = activeMenuItem.baseIngredients ?? [];
+    const chosenRemoved = activeMenuItem.customizable
+      ? newRemovedIngredients.filter((ing) => baseListForActive.includes(ing))
+      : [];
     const chosenExtras = availableExtrasForItem.filter((ex) =>
       selectedExtraIds.includes(ex.id)
     );
     const extrasDelta = chosenExtras.reduce((sum, ex) => sum + ex.price, 0);
     const unitPrice = Math.round((basePrice + extrasDelta) * 100) / 100;
 
+    const removedKey = [...chosenRemoved].sort().join(',');
     const extrasKey = chosenExtras.map((e) => e.id).sort().join(',');
     const noteClean = newItemNote.trim() || undefined;
-    const signature = `${activeMenuItem.id}|${variantLabel ?? ''}|none||${extrasKey}|${noteClean ?? ''}|${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const signature = `${activeMenuItem.id}|${variantLabel ?? ''}|none|${removedKey}|${extrasKey}|${noteClean ?? ''}|${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
     const nextItem: CartItem = {
       cartItemId: signature,
       menuItem: activeMenuItem,
       quantity: Math.max(1, newQty),
       variantLabel,
-      removedIngredients: [],
+      removedIngredients: chosenRemoved,
       extras: chosenExtras,
       itemNote: noteClean,
       unitPrice,
     };
 
     setItems((prev) => [...prev, nextItem]);
-    setSelectedExtraIds([]);
-    setNewQty(1);
-    setNewItemNote('');
     setErrorMsg('');
   };
 
@@ -362,6 +428,7 @@ export function OrderEditorModal({
           total: cleanSubtotal,
         };
 
+    clearAllOrderEditorItemDrafts();
     onSaveOrder(nextOrder);
     onClose();
   };
@@ -732,37 +799,90 @@ export function OrderEditorModal({
                 </div>
               </div>
 
+              {activeMenuItem.customizable &&
+                activeMenuItem.baseIngredients &&
+                activeMenuItem.baseIngredients.length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-zinc-600">
+                      Ingredienti base (clicca per togliere)
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {activeMenuItem.baseIngredients.map((ing) => {
+                        const isRemoved = newRemovedIngredients.includes(ing);
+                        return (
+                          <button
+                            key={ing}
+                            type="button"
+                            onClick={() =>
+                              setNewRemovedIngredients((prev) =>
+                                prev.includes(ing)
+                                  ? prev.filter((item) => item !== ing)
+                                  : [...prev, ing]
+                              )
+                            }
+                            aria-pressed={isRemoved}
+                            className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-semibold transition-colors ${
+                              isRemoved
+                                ? 'bg-red-50 border-red-700 text-red-800'
+                                : 'bg-white border-zinc-300 text-zinc-800 hover:border-zinc-500'
+                            }`}
+                          >
+                            {isRemoved ? (
+                              <>
+                                <X className="w-3 h-3 shrink-0 text-red-700" />
+                                <span className="line-through">{ing}</span>
+                                <span className="uppercase text-[10px] font-bold">Senza</span>
+                              </>
+                            ) : (
+                              <>
+                                <Check className="w-3 h-3 shrink-0 text-emerald-700" />
+                                <span>{ing}</span>
+                              </>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
               {availableExtrasForItem.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pt-1">
-                  {availableExtrasForItem.map((ex) => {
-                    const active = selectedExtraIds.includes(ex.id);
-                    return (
-                      <button
-                        key={ex.id}
-                        type="button"
-                        onClick={() =>
-                          setSelectedExtraIds((prev) =>
-                            prev.includes(ex.id)
-                              ? prev.filter((id) => id !== ex.id)
-                              : [...prev, ex.id]
-                          )
-                        }
-                        className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-bold uppercase transition-colors ${
-                          active
-                            ? 'bg-red-700 border-red-700 text-white'
-                            : 'bg-white border-zinc-300 text-zinc-800 hover:border-zinc-500'
-                        }`}
-                      >
-                        {active && <Check className="w-3 h-3 shrink-0" />}
-                        <span>{ex.name}</span>
-                        {!hidePrices && (
-                          <span className="font-mono font-normal opacity-85">
-                            +{formatEuro(ex.price)}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
+                <div className="space-y-1.5 pt-1">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-zinc-600">
+                    Ingredienti extra (clicca per aggiungere o rimuovere)
+                  </p>
+                  <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                    {availableExtrasForItem.map((ex) => {
+                      const active = selectedExtraIds.includes(ex.id);
+                      return (
+                        <button
+                          key={ex.id}
+                          type="button"
+                          onClick={() =>
+                            setSelectedExtraIds((prev) =>
+                              prev.includes(ex.id)
+                                ? prev.filter((id) => id !== ex.id)
+                                : [...prev, ex.id]
+                            )
+                          }
+                          aria-pressed={active}
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-bold uppercase transition-colors ${
+                            active
+                              ? 'bg-red-700 border-red-700 text-white'
+                              : 'bg-white border-zinc-300 text-zinc-800 hover:border-zinc-500'
+                          }`}
+                        >
+                          {active && <Check className="w-3 h-3 shrink-0" />}
+                          <span>{ex.name}</span>
+                          {!hidePrices && (
+                            <span className="font-mono font-normal opacity-85">
+                              +{formatEuro(ex.price)}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
 

@@ -43,6 +43,10 @@ import {
   buildPrintableReceiptHtml,
   formatReceiptPlainText,
 } from '../utils/receiptFormatter';
+import {
+  loadStoredCartFormDraft,
+  saveStoredCartFormDraft,
+} from '../utils/orderDraftStorage';
 
 interface CartPanelProps {
   items: CartItem[];
@@ -65,6 +69,7 @@ interface CartPanelProps {
   latestReceipt: OrderReceipt | null;
   onResetReceipt: () => void;
   autoGoToCassa?: boolean;
+  pauseBackgroundTimers?: boolean;
   isDrawer?: boolean;
   onCloseDrawer?: () => void;
 }
@@ -104,29 +109,74 @@ export function CartPanel({
   latestReceipt,
   onResetReceipt,
   autoGoToCassa = false,
+  pauseBackgroundTimers = false,
   isDrawer = false,
   onCloseDrawer,
 }: CartPanelProps) {
-  const [serviceMode, setServiceMode] = useState<DeliveryMode | null>(null);
-  const [isSubito, setIsSubito] = useState<boolean>(false);
-  const [tableNumberInput, setTableNumberInput] = useState('');
-  const [customerName, setCustomerName] = useState('');
-  const [customerPhone, setCustomerPhone] = useState('');
-  const [pickupDate, setPickupDate] = useState('');
-  const [pickupTime, setPickupTime] = useState('');
-  const [showLunchSlots, setShowLunchSlots] = useState(false);
-  const [sameDayCallConfirmed, setSameDayCallConfirmed] = useState(false);
+  const initialFormDraft = useMemo(() => loadStoredCartFormDraft(), []);
+  const [serviceMode, setServiceMode] = useState<DeliveryMode | null>(
+    initialFormDraft?.serviceMode ?? null
+  );
+  const [isSubito, setIsSubito] = useState<boolean>(
+    initialFormDraft?.isSubito ?? false
+  );
+  const [tableNumberInput, setTableNumberInput] = useState(
+    initialFormDraft?.tableNumberInput ?? ''
+  );
+  const [customerName, setCustomerName] = useState(
+    initialFormDraft?.customerName ?? ''
+  );
+  const [customerPhone, setCustomerPhone] = useState(
+    initialFormDraft?.customerPhone ?? ''
+  );
+  const [pickupDate, setPickupDate] = useState(
+    initialFormDraft?.pickupDate ?? ''
+  );
+  const [pickupTime, setPickupTime] = useState(
+    initialFormDraft?.pickupTime ?? ''
+  );
+  const [showLunchSlots, setShowLunchSlots] = useState(
+    initialFormDraft?.showLunchSlots ?? false
+  );
+  const [sameDayCallConfirmed, setSameDayCallConfirmed] = useState(
+    initialFormDraft?.sameDayCallConfirmed ?? false
+  );
   const [formError, setFormError] = useState('');
   const [printNotice, setPrintNotice] = useState('');
   const [copiedReceipt, setCopiedReceipt] = useState(false);
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
 
   useEffect(() => {
+    saveStoredCartFormDraft({
+      serviceMode,
+      isSubito,
+      tableNumberInput,
+      customerName,
+      customerPhone,
+      pickupDate,
+      pickupTime,
+      showLunchSlots,
+      sameDayCallConfirmed,
+    });
+  }, [
+    serviceMode,
+    isSubito,
+    tableNumberInput,
+    customerName,
+    customerPhone,
+    pickupDate,
+    pickupTime,
+    showLunchSlots,
+    sameDayCallConfirmed,
+  ]);
+
+  useEffect(() => {
+    if (pauseBackgroundTimers) return;
     const timer = window.setInterval(() => {
       setNowTick(new Date());
     }, 30_000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [pauseBackgroundTimers]);
 
   const hasNextDayOnlyItems = items.some((item) => isNextDayBookingItem(item.menuItem));
   const hasEveningWindowItems = items.some((item) => isEveningWindowItem(item.menuItem));
@@ -255,14 +305,14 @@ export function CartPanel({
     [timeSlots, slotChecks]
   );
 
-  // If selected pickupTime became unavailable or passed, clear it
+  // If selected pickupTime became unavailable or passed, clear it only when background timers are active
   useEffect(() => {
-    if (!pickupTime) return;
+    if (pauseBackgroundTimers || !pickupTime) return;
     const status = slotChecks.get(pickupTime);
     if (status && !status.available) {
       setPickupTime('');
     }
-  }, [pickupTime, slotChecks]);
+  }, [pauseBackgroundTimers, pickupTime, slotChecks]);
 
   const subtotal = items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
   const total = subtotal;

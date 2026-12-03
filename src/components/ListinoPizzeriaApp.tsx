@@ -86,6 +86,13 @@ import {
   upsertOrderInSupabase,
   upsertOrdersBatchInSupabase,
 } from '../utils/ordersSupabase';
+import {
+  clearAllOrderDraftStorage,
+  loadStoredCartItems,
+  loadStoredKitchenNotes,
+  saveStoredCartItems,
+  saveStoredKitchenNotes,
+} from '../utils/orderDraftStorage';
 
 type CategoryFilter = 'Tutti' | MenuCategory;
 
@@ -327,11 +334,16 @@ export function ListinoPizzeriaApp({
     isOpen: boolean;
     order: OrderReceipt | null;
   }>({ isOpen: false, order: null });
-  const [cartItems, setCartItems] = useState<CartItem[]>([]);
-  const [kitchenNotes, setKitchenNotes] = useState('');
+  const [cartItems, setCartItems] = useState<CartItem[]>(loadStoredCartItems);
+  const [kitchenNotes, setKitchenNotes] = useState<string>(loadStoredKitchenNotes);
   const [latestReceiptId, setLatestReceiptId] = useState<string | null>(
     loadStoredLatestReceiptId
   );
+
+  const isEditingSelection =
+    activeModalItem !== null || orderEditorState.isOpen || cartItems.length > 0;
+  const isEditingSelectionRef = useRef<boolean>(isEditingSelection);
+  isEditingSelectionRef.current = isEditingSelection;
   const [printTargetReceipt, setPrintTargetReceipt] = useState<OrderReceipt | null>(null);
 
   const [isMobileCartOpen, setIsMobileCartOpen] = useState(false);
@@ -411,6 +423,14 @@ export function ListinoPizzeriaApp({
   }, [heroImage]);
 
   useEffect(() => {
+    saveStoredCartItems(cartItems);
+  }, [cartItems]);
+
+  useEffect(() => {
+    saveStoredKitchenNotes(kitchenNotes);
+  }, [kitchenNotes]);
+
+  useEffect(() => {
     let cancelled = false;
 
     try {
@@ -423,6 +443,7 @@ export function ListinoPizzeriaApp({
     let fetchInFlight = false;
 
     const applyIncomingUpserts = (incomingList: OrderReceipt[]) => {
+      if (isEditingSelectionRef.current) return;
       const nowMs = Date.now();
       const expiredIds: string[] = [];
       const validOrders: OrderReceipt[] = [];
@@ -459,27 +480,44 @@ export function ListinoPizzeriaApp({
     };
 
     const applyIncomingMenuConfig = (config: MenuConfigRecord | null) => {
-      if (!config) return;
-      if (config.menuItems.length > 0) {
+      if (!config || isEditingSelectionRef.current) return;
+      if (
+        config.menuItems.length > 0 &&
+        JSON.stringify(config.menuItems) !== JSON.stringify(menuItemsRef.current)
+      ) {
         setMenuItems(config.menuItems);
       }
-      if (config.heroImage) {
+      if (config.heroImage && config.heroImage !== heroImageRef.current) {
         setHeroImage(config.heroImage);
       }
       if (config.extraToppings && config.extraToppings.length > 0) {
-        setExtraToppings(
-          mergeExtraToppingsWithDefaults(config.extraToppings, EXTRA_TOPPINGS)
+        const mergedExtras = mergeExtraToppingsWithDefaults(
+          config.extraToppings,
+          EXTRA_TOPPINGS
         );
+        if (
+          JSON.stringify(mergedExtras) !== JSON.stringify(extraToppingsRef.current)
+        ) {
+          setExtraToppings(mergedExtras);
+        }
       }
       if (config.panzerottoExtras && config.panzerottoExtras.length > 0) {
-        setPanzerottoExtras(
-          mergeExtraToppingsWithDefaults(config.panzerottoExtras, PANZEROTTO_EXTRAS)
+        const mergedPanzExtras = mergeExtraToppingsWithDefaults(
+          config.panzerottoExtras,
+          PANZEROTTO_EXTRAS
         );
+        if (
+          JSON.stringify(mergedPanzExtras) !==
+          JSON.stringify(panzerottoExtrasRef.current)
+        ) {
+          setPanzerottoExtras(mergedPanzExtras);
+        }
       }
     };
 
-    const syncOrdersFromSupabase = async () => {
+    const syncOrdersFromSupabase = async (allowDuringEdit = false) => {
       if (fetchInFlight) return;
+      if (!allowDuringEdit && isEditingSelectionRef.current) return;
       fetchInFlight = true;
       const fetchStartedAt = Date.now();
 
@@ -496,7 +534,10 @@ export function ListinoPizzeriaApp({
           return;
         }
 
-        if (fetchStartedAt >= lastMenuMutationAtRef.current) {
+        if (
+          !isEditingSelectionRef.current &&
+          fetchStartedAt >= lastMenuMutationAtRef.current
+        ) {
           if (menuConfig) {
             applyIncomingMenuConfig(menuConfig);
           } else if (!hasSeededInitialMenuConfigRef.current) {
@@ -527,7 +568,11 @@ export function ListinoPizzeriaApp({
         }
 
         // Ignore order results from a fetch that started before a more recent local write
-        if (fetchStartedAt < lastLocalMutationAtRef.current) {
+        // or while the user has switched into editing an article/order.
+        if (
+          fetchStartedAt < lastLocalMutationAtRef.current ||
+          (!allowDuringEdit && isEditingSelectionRef.current)
+        ) {
           return;
         }
 
@@ -580,10 +625,11 @@ export function ListinoPizzeriaApp({
       }
     };
 
-    void syncOrdersFromSupabase();
+    void syncOrdersFromSupabase(true);
 
     const unsubscribeRealtime = subscribeOrdersRealtime({
       onUpsert: (incomingOrder) => {
+        if (isEditingSelectionRef.current) return;
         if (isOrderExpiredForDeletion(incomingOrder, Date.now())) {
           setOrders((prev) => prev.filter((o) => o.id !== incomingOrder.id));
           if (!autoDeletedSyncedRef.current.has(incomingOrder.id)) {
@@ -597,10 +643,12 @@ export function ListinoPizzeriaApp({
         applyIncomingUpserts([incomingOrder]);
       },
       onMenuConfigUpsert: (incomingConfig) => {
+        if (isEditingSelectionRef.current) return;
         applyIncomingMenuConfig(incomingConfig);
         setOrdersSyncError(null);
       },
       onDelete: (deletedId) => {
+        if (isEditingSelectionRef.current) return;
         setOrders((prev) => prev.filter((o) => o.id !== deletedId));
         setOrdersSyncError(null);
       },
@@ -616,6 +664,7 @@ export function ListinoPizzeriaApp({
       try {
         broadcastChannel = new BroadcastChannel(ORDERS_BROADCAST_CHANNEL);
         broadcastChannel.onmessage = (event: MessageEvent<OrdersBroadcastMessage>) => {
+          if (isEditingSelectionRef.current) return;
           const msg = event.data;
           if (!msg || typeof msg !== 'object') return;
           if (msg.type === 'upsert') {
@@ -637,7 +686,7 @@ export function ListinoPizzeriaApp({
     }
 
     const handleResumeSync = () => {
-      if (!document.hidden) {
+      if (!document.hidden && !isEditingSelectionRef.current) {
         void syncOrdersFromSupabase();
       }
     };
@@ -646,7 +695,7 @@ export function ListinoPizzeriaApp({
     document.addEventListener('visibilitychange', handleResumeSync);
 
     const periodicSyncTimer = window.setInterval(() => {
-      if (!document.hidden) {
+      if (!document.hidden && !isEditingSelectionRef.current) {
         void syncOrdersFromSupabase();
       }
     }, 8_000);
@@ -675,8 +724,12 @@ export function ListinoPizzeriaApp({
   }, [latestReceiptId]);
 
   // Automatically mark orders "completata" 30 min after pickup, and delete them 48h after pickup (effective tomorrow)
+  // Paused completely whenever the user is modifying an article or building an unconfirmed order.
   useEffect(() => {
+    if (isEditingSelection) return;
+
     const syncLifecycle = () => {
+      if (isEditingSelectionRef.current) return;
       const current = ordersRef.current;
       const nowMs = Date.now();
 
@@ -753,7 +806,7 @@ export function ListinoPizzeriaApp({
 
     const intervalTimer = window.setInterval(syncLifecycle, 15_000);
     const handleVisibilityOrFocus = () => {
-      if (!document.hidden) {
+      if (!document.hidden && !isEditingSelectionRef.current) {
         syncLifecycle();
       }
     };
@@ -766,7 +819,7 @@ export function ListinoPizzeriaApp({
       window.removeEventListener('focus', handleVisibilityOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
-  }, [orders]);
+  }, [orders, isEditingSelection]);
 
   const visibleMenu = useMemo(
     () => menuItems.filter((item) => !item.hidden),
@@ -888,6 +941,12 @@ export function ListinoPizzeriaApp({
     setCartItems((prev) => prev.filter((c) => c.cartItemId !== cartItemId));
   };
 
+  const handleClearCart = () => {
+    clearAllOrderDraftStorage();
+    setCartItems([]);
+    setKitchenNotes('');
+  };
+
   const handleSubmitOrder = (customerDetails: {
     deliveryMode: DeliveryMode;
     tableNumber?: number;
@@ -935,6 +994,7 @@ export function ListinoPizzeriaApp({
     };
 
     lastLocalMutationAtRef.current = Date.now();
+    clearAllOrderDraftStorage();
     setLatestReceiptId(receipt.id);
     setOrders((prev) => sortOrdersNewestFirst([receipt, ...prev]));
     setCartItems([]);
@@ -1980,11 +2040,12 @@ export function ListinoPizzeriaApp({
                   onChangeKitchenNotes={setKitchenNotes}
                   onUpdateQuantity={handleUpdateQuantity}
                   onRemoveItem={handleRemoveCartItem}
-                  onClearCart={() => setCartItems([])}
+                  onClearCart={handleClearCart}
                   onSubmitOrder={handleSubmitOrder}
                   latestReceipt={latestReceipt}
                   onResetReceipt={() => setLatestReceiptId(null)}
                   autoGoToCassa={Boolean(onComandaClosedToCassa && !isStandalonePizzeriaApp)}
+                  pauseBackgroundTimers={isEditingSelection}
                 />
               </aside>
             </div>
@@ -2113,7 +2174,7 @@ export function ListinoPizzeriaApp({
               onChangeKitchenNotes={setKitchenNotes}
               onUpdateQuantity={handleUpdateQuantity}
               onRemoveItem={handleRemoveCartItem}
-              onClearCart={() => setCartItems([])}
+              onClearCart={handleClearCart}
               onSubmitOrder={handleSubmitOrder}
               latestReceipt={latestReceipt}
               onResetReceipt={() => {
@@ -2121,6 +2182,7 @@ export function ListinoPizzeriaApp({
                 setIsMobileCartOpen(false);
               }}
               autoGoToCassa={Boolean(onComandaClosedToCassa && !isStandalonePizzeriaApp)}
+              pauseBackgroundTimers={isEditingSelection}
               isDrawer
               onCloseDrawer={() => setIsMobileCartOpen(false)}
             />
