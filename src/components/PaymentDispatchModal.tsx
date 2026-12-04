@@ -1,8 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
-  CreditCard,
+  ChevronDown,
+  ChevronUp,
+  FileCode2,
   Loader2,
   Printer,
   RefreshCw,
@@ -10,16 +12,21 @@ import {
   X,
 } from 'lucide-react';
 import {
+  buildEpsonFiscalEndpoint,
+  buildEpsonFiscalReceiptXml,
+  EpsonPrintDispatchResult,
+  sendEpsonFiscalXml,
+} from '../services/epsonFiscalService';
+import {
+  EpsonFiscalSettings,
   HardwareConnections,
   PaymentMethod,
   Receipt,
   StoreSettings,
 } from '../types/pos';
-import {
-  sendPosPaymentRequest,
-  sendReceiptToRt,
-} from '../services/hardwareBridge';
+import { sendPosPaymentRequest } from '../services/hardwareBridge';
 import { formatCurrency } from '../utils/posCalculations';
+import { EpsonSimulationModal } from './EpsonSimulationModal';
 
 export interface PendingDispatchJob {
   paymentMethod: PaymentMethod;
@@ -30,9 +37,12 @@ interface PaymentDispatchModalProps {
   job: PendingDispatchJob | null;
   storeSettings: StoreSettings;
   connections: HardwareConnections;
+  epsonSettings: EpsonFiscalSettings;
   onCompleted: (receipt: Receipt) => void;
   onCancel: (hadConnectionError?: boolean) => void;
   onOpenSettings?: () => void;
+  onOpenImpostazioniCassa?: () => void;
+  onEpsonRealPrintSuccess?: (message: string) => void;
 }
 
 type StepStatus = 'idle' | 'running' | 'success' | 'error' | 'skipped';
@@ -41,20 +51,31 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
   job,
   storeSettings,
   connections,
+  epsonSettings,
   onCompleted,
   onCancel,
   onOpenSettings,
+  onOpenImpostazioniCassa,
+  onEpsonRealPrintSuccess,
 }) => {
   const [posStatus, setPosStatus] = useState<StepStatus>('idle');
   const [posMessage, setPosMessage] = useState<string>('');
   const [rtStatus, setRtStatus] = useState<StepStatus>('idle');
   const [rtMessage, setRtMessage] = useState<string>('');
+  const [rtDispatchResult, setRtDispatchResult] =
+    useState<EpsonPrintDispatchResult | null>(null);
+  const [showDebugXml, setShowDebugXml] = useState<boolean>(false);
   const cancelledRef = useRef(false);
 
+  const isSimulationMode = epsonSettings.workMode === 'simulation';
   const isCardPayment =
     job?.paymentMethod === 'Carta / POS' || job?.paymentMethod === 'Carta di Credito';
 
-  // Only sends receipt to RT cash register when POS succeeded (or payment is cash)
+  const generatedFiscalXml = useMemo(() => {
+    if (!job) return '';
+    return buildEpsonFiscalReceiptXml(job.receiptDraft, epsonSettings);
+  }, [job, epsonSettings]);
+
   const runRtStep = async (receipt: Receipt, posApproved: boolean) => {
     if (
       (receipt.paymentMethod === 'Carta / POS' ||
@@ -64,27 +85,28 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
       return;
     }
 
-    if (!connections.rt.enabled) {
-      setRtStatus('error');
-      setRtMessage(
-        'Mancato collegamento cassa: Registratore di Cassa (RT) non collegato.'
-      );
-      return;
-    }
+    const endpoint = buildEpsonFiscalEndpoint(epsonSettings);
+    const xmlPayload = buildEpsonFiscalReceiptXml(receipt, epsonSettings);
 
     setRtStatus('running');
-    setRtMessage('Invio scontrino al Registratore di Cassa...');
-    const res = await sendReceiptToRt(connections.rt, receipt, storeSettings);
+    setRtDispatchResult(null);
+    setShowDebugXml(false);
+    setRtMessage(`Invio XML fiscale Epson a ${endpoint}...`);
+
+    const res = await sendEpsonFiscalXml(xmlPayload, epsonSettings);
     if (cancelledRef.current) return;
+
+    setRtDispatchResult(res);
 
     if (res.ok) {
       setRtStatus('success');
       setRtMessage(res.message);
+      onEpsonRealPrintSuccess?.(res.message);
       window.setTimeout(() => {
         if (!cancelledRef.current) {
           onCompleted(receipt);
         }
-      }, 350);
+      }, 850);
     } else {
       setRtStatus('error');
       setRtMessage(res.message);
@@ -107,11 +129,11 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
         ? connections.posCreditCard
         : connections.posBancomat;
 
+    // If external POS terminal bridge is not enabled, proceed straight to Epson RT
+    // with paymentType="1" (PAGAMENTO ELETTRONICO).
     if (!activePos.enabled) {
-      setPosStatus('error');
-      setPosMessage(
-        `Mancato collegamento cassa: terminale ${currentJob.paymentMethod} non collegato.`
-      );
+      setPosStatus('skipped');
+      await runRtStep(currentJob.receiptDraft, true);
       return;
     }
 
@@ -147,6 +169,8 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
       setPosMessage('');
       setRtStatus('idle');
       setRtMessage('');
+      setRtDispatchResult(null);
+      setShowDebugXml(false);
       return;
     }
 
@@ -154,17 +178,51 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
     setRtStatus('idle');
     setPosMessage('');
     setRtMessage('');
+    setRtDispatchResult(null);
+    setShowDebugXml(false);
+
+    if (epsonSettings.workMode === 'simulation') {
+      return () => {
+        cancelledRef.current = true;
+      };
+    }
+
     void runPosStep(job);
 
     return () => {
       cancelledRef.current = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [job]);
+  }, [job, epsonSettings.workMode]);
 
   if (!job) return null;
 
+  // Offline Simulation Mode: no network request, graphical receipt preview + expandable XML
+  if (isSimulationMode) {
+    return (
+      <EpsonSimulationModal
+        isOpen
+        receipt={job.receiptDraft}
+        storeSettings={storeSettings}
+        epsonSettings={epsonSettings}
+        xmlPayload={generatedFiscalXml}
+        onConfirmCloseReceipt={() => onCompleted(job.receiptDraft)}
+        onCancel={() => onCancel(false)}
+        onOpenImpostazioniCassa={
+          onOpenImpostazioniCassa
+            ? () => {
+                cancelledRef.current = true;
+                onCancel(false);
+                onOpenImpostazioniCassa();
+              }
+            : undefined
+        }
+      />
+    );
+  }
+
   const hasError = posStatus === 'error' || rtStatus === 'error';
+  const showPosRow = isCardPayment && posStatus !== 'skipped' && posStatus !== 'idle';
 
   return (
     <div
@@ -173,28 +231,33 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
       aria-modal="true"
       aria-labelledby="dispatch-modal-title"
     >
-      <div className="w-full max-w-md bg-white rounded-2xl border border-stone-200 shadow-2xl overflow-hidden">
+      <div className="w-full max-w-lg bg-white rounded-2xl border border-stone-200 shadow-2xl overflow-hidden">
         <div className="flex items-center justify-between px-6 py-4 border-b border-stone-200 bg-stone-50">
           <div className="flex items-center gap-3">
             <div
               className={`w-10 h-10 rounded-xl flex items-center justify-center ${
                 hasError
                   ? 'bg-red-100 text-red-700'
+                  : rtStatus === 'success'
+                  ? 'bg-emerald-100 text-emerald-700'
                   : 'bg-orange-100 text-orange-800'
               }`}
             >
               {hasError ? (
                 <AlertTriangle className="w-5 h-5" />
+              ) : rtStatus === 'success' ? (
+                <CheckCircle2 className="w-5 h-5" />
               ) : (
-                <CreditCard className="w-5 h-5" />
+                <Printer className="w-5 h-5" />
               )}
             </div>
             <div>
               <h2 id="dispatch-modal-title" className="text-lg font-bold text-stone-900">
-                Invio Pagamento e Cassa
+                Stampa Fiscale Epson (Rete)
               </h2>
               <p className="text-xs text-stone-500 font-mono-num">
-                {job.paymentMethod} · {formatCurrency(job.receiptDraft.totalGross)}
+                {job.paymentMethod} · {formatCurrency(job.receiptDraft.totalGross)} ·{' '}
+                {epsonSettings.protocol}://{epsonSettings.ipAddress}
               </p>
             </div>
           </div>
@@ -212,25 +275,49 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
           </button>
         </div>
 
-        <div className="p-6 space-y-4">
+        <div className="p-6 space-y-4 max-h-[80vh] overflow-y-auto pos-scroll">
+          {rtStatus === 'success' && (
+            <div
+              role="status"
+              className="rounded-xl border border-emerald-300 bg-emerald-50 p-3.5 flex items-start gap-2.5 text-emerald-950"
+            >
+              <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-extrabold">
+                  Scontrino fiscale emesso con successo!
+                </p>
+                <p className="text-xs text-emerald-800 mt-0.5 break-words">
+                  {rtMessage}
+                </p>
+              </div>
+            </div>
+          )}
+
           {hasError && (
             <div
               role="alert"
               className="rounded-xl border border-red-300 bg-red-50 p-3.5 flex items-start gap-2.5 text-red-900"
             >
               <AlertTriangle className="w-5 h-5 text-red-700 shrink-0 mt-0.5" />
-              <div>
-                <p className="text-sm font-extrabold">Mancato collegamento cassa.</p>
-                <p className="text-xs text-red-800 mt-0.5">
-                  Lo scontrino non è stato chiuso. Verifica il collegamento del{' '}
-                  {posStatus === 'error' ? 'terminale POS' : 'Registratore di Cassa (RT)'}{' '}
-                  e riprova.
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-extrabold">
+                  {posStatus === 'error'
+                    ? 'Errore terminale pagamento POS'
+                    : 'Errore invio alla stampante fiscale Epson'}
                 </p>
+                <p className="text-xs text-red-800 mt-0.5 break-words">
+                  {posStatus === 'error' ? posMessage : rtMessage}
+                </p>
+                {rtDispatchResult?.errorCode && rtStatus === 'error' && (
+                  <p className="text-[11px] font-mono-num font-bold text-red-900 mt-1">
+                    Dettaglio codice: {rtDispatchResult.errorCode}
+                  </p>
+                )}
               </div>
             </div>
           )}
 
-          {isCardPayment && (
+          {showPosRow && (
             <div
               className={`rounded-xl border p-4 flex items-start gap-3 ${
                 posStatus === 'error'
@@ -250,16 +337,13 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
                 {posStatus === 'error' && (
                   <AlertTriangle className="w-5 h-5 text-red-700" />
                 )}
-                {posStatus === 'idle' && (
-                  <CreditCard className="w-5 h-5 text-stone-400" />
-                )}
               </div>
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-bold text-stone-900">
                   Terminale {job.paymentMethod}
                 </p>
                 <p className="text-xs text-stone-600 mt-0.5 break-words">
-                  {posMessage || 'In attesa...'}
+                  {posMessage}
                 </p>
               </div>
             </div>
@@ -288,26 +372,64 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
             </div>
             <div className="min-w-0 flex-1">
               <p className="text-sm font-bold text-stone-900">
-                Registratore di Cassa (RT)
+                Registratore Telematico Epson ({epsonSettings.ipAddress})
               </p>
               <p className="text-xs text-stone-600 mt-0.5 break-words">
                 {rtMessage ||
                   (posStatus === 'error'
-                    ? 'Scontrino NON inviato: mancato collegamento cassa POS.'
+                    ? 'Scontrino NON inviato: errore sul terminale POS.'
                     : posStatus === 'running'
-                    ? 'Invio solo dopo esito positivo del POS.'
-                    : 'Pronto per invio scontrino')}
+                    ? 'Invio fiscale dopo approvazione POS.'
+                    : 'Preparazione tracciato XML...')}
               </p>
             </div>
           </div>
 
+          {(rtDispatchResult || generatedFiscalXml) && (
+            <div className="rounded-xl border border-stone-200 bg-stone-50 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowDebugXml((prev) => !prev)}
+                className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-bold text-stone-800 hover:bg-stone-100 cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <FileCode2 className="w-4 h-4 text-orange-700" />
+                  <span>Visualizza XML Generato e Risposta Epson</span>
+                </span>
+                {showDebugXml ? (
+                  <ChevronUp className="w-4 h-4 text-stone-500" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-stone-500" />
+                )}
+              </button>
+
+              {showDebugXml && (
+                <div className="p-3 border-t border-stone-200 space-y-2 bg-white">
+                  <pre className="p-2.5 rounded-lg bg-stone-950 text-emerald-300 font-mono-num text-[11px] leading-relaxed overflow-x-auto max-h-48">
+                    {rtDispatchResult?.xmlSent || generatedFiscalXml}
+                  </pre>
+                  {rtDispatchResult?.rawResponse && (
+                    <div>
+                      <span className="block text-[11px] font-bold text-stone-700 mb-1">
+                        Risposta Stampante:
+                      </span>
+                      <pre className="p-2.5 rounded-lg bg-stone-900 text-amber-200 font-mono-num text-[11px] leading-relaxed overflow-x-auto max-h-36">
+                        {rtDispatchResult.rawResponse}
+                      </pre>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {hasError && (
-            <div className="pt-2 space-y-2.5">
+            <div className="pt-1 space-y-2.5">
               {posStatus === 'error' && (
                 <button
                   type="button"
                   onClick={() => void runPosStep(job)}
-                  className="w-full h-12 px-4 rounded-xl bg-orange-700 hover:bg-orange-800 text-white text-sm font-bold flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
+                  className="w-full h-12 px-4 rounded-xl bg-orange-700 hover:bg-orange-800 text-white text-sm font-bold flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer"
                 >
                   <RefreshCw className="w-4 h-4" />
                   <span>Riprova Pagamento POS</span>
@@ -319,10 +441,10 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
                   <button
                     type="button"
                     onClick={() => void runRtStep(job.receiptDraft, true)}
-                    className="w-full h-12 px-4 rounded-xl bg-orange-700 hover:bg-orange-800 text-white text-sm font-bold flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
+                    className="w-full h-12 px-4 rounded-xl bg-orange-700 hover:bg-orange-800 text-white text-sm font-bold flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer"
                   >
                     <RefreshCw className="w-4 h-4" />
-                    <span>Riprova Invio a Cassa RT</span>
+                    <span>Riprova Invio a Stampante Epson</span>
                   </button>
                   {posStatus !== 'error' && (
                     <button
@@ -335,7 +457,7 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
                         }
                         onCompleted(job.receiptDraft);
                       }}
-                      className="w-full h-11 px-4 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
+                      className="w-full h-11 px-4 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer"
                     >
                       <Printer className="w-4 h-4" />
                       <span>Stampa Sistema e Chiudi Scontrino</span>
@@ -344,18 +466,22 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
                 </>
               )}
 
-              {onOpenSettings && (
+              {(onOpenImpostazioniCassa || onOpenSettings) && (
                 <button
                   type="button"
                   onClick={() => {
                     cancelledRef.current = true;
                     onCancel(true);
-                    onOpenSettings();
+                    if (onOpenImpostazioniCassa) {
+                      onOpenImpostazioniCassa();
+                    } else {
+                      onOpenSettings?.();
+                    }
                   }}
-                  className="w-full h-11 px-4 rounded-xl border border-stone-300 bg-white hover:bg-stone-50 text-stone-800 text-xs font-bold flex items-center justify-center gap-2"
+                  className="w-full h-11 px-4 rounded-xl border border-stone-300 bg-white hover:bg-stone-50 text-stone-800 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Settings className="w-4 h-4 text-orange-700" />
-                  <span>Configura Collegamento POS e RT</span>
+                  <span>Apri Impostazioni Cassa</span>
                 </button>
               )}
 
@@ -365,7 +491,7 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
                   cancelledRef.current = true;
                   onCancel(true);
                 }}
-                className="w-full h-10 rounded-xl text-xs font-semibold text-stone-600 hover:bg-stone-100"
+                className="w-full h-10 rounded-xl text-xs font-semibold text-stone-600 hover:bg-stone-100 cursor-pointer"
               >
                 Annulla (Lascia Scontrino Aperto)
               </button>

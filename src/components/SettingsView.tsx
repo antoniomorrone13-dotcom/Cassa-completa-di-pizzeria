@@ -35,6 +35,7 @@ import {
 import {
   Category,
   ComandaPrinterProtocol,
+  EpsonFiscalSettings,
   HardwareConnections,
   PosProtocol,
   Product,
@@ -45,11 +46,15 @@ import {
   VatRate,
 } from '../types/pos';
 import { formatCurrency } from '../utils/posCalculations';
+import { EpsonFiscalSettingsPanel } from './EpsonFiscalSettingsPanel';
+import { loadEpsonFiscalSettings } from '../services/epsonFiscalService';
 
 interface SettingsViewProps {
   products: Product[];
   availableCategories?: Category[];
   storeSettings: StoreSettings;
+  epsonSettings?: EpsonFiscalSettings;
+  onUpdateEpsonSettings?: (settings: EpsonFiscalSettings) => void;
   onAddProduct: (product: Omit<Product, 'id'>) => void | Promise<unknown>;
   onUpdateProduct: (product: Product) => void | Promise<unknown>;
   onDeleteProduct: (productId: string) => void | Promise<unknown>;
@@ -89,6 +94,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   products,
   availableCategories,
   storeSettings,
+  epsonSettings: externalEpsonSettings,
+  onUpdateEpsonSettings,
   onAddProduct,
   onUpdateProduct,
   onDeleteProduct,
@@ -99,6 +106,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onImportBackup,
 }) => {
   const backupInputRef = useRef<HTMLInputElement | null>(null);
+  const [localEpsonSettings, setLocalEpsonSettings] = useState<EpsonFiscalSettings>(() =>
+    externalEpsonSettings || loadEpsonFiscalSettings()
+  );
+  const activeEpsonSettings = externalEpsonSettings || localEpsonSettings;
+  const handleEpsonSettingsChange = (next: EpsonFiscalSettings) => {
+    setLocalEpsonSettings(next);
+    onUpdateEpsonSettings?.(next);
+  };
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<Category | 'Tutti'>('Tutti');
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -656,8 +671,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
-        {/* Right Column: Regime IVA Ventilata + Store Settings */}
+        {/* Right Column: Impostazioni Cassa Epson + Regime IVA + Store Settings */}
         <div className="lg:col-span-4 space-y-6">
+          <EpsonFiscalSettingsPanel
+            settings={activeEpsonSettings}
+            storeSettings={storeSettings}
+            onChangeSettings={handleEpsonSettingsChange}
+          />
+
           {/* Ventilazione IVA Card */}
           <div className="bg-white rounded-2xl border border-stone-200 overflow-hidden">
             <div className="px-5 py-4 border-b border-stone-200 flex items-center gap-3">

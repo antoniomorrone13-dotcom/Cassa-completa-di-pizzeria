@@ -115,6 +115,17 @@ export interface HardwareConnections {
   posCreditCard: PosTerminalConfig;
 }
 
+export type EpsonWorkMode = 'simulation' | 'real';
+export type EpsonHttpProtocol = 'http' | 'https';
+
+export interface EpsonFiscalSettings {
+  workMode: EpsonWorkMode;
+  ipAddress: string;
+  protocol: EpsonHttpProtocol;
+  operator: string;
+  vatVentilationDepartment: number;
+}
+
 export interface StoreSettings {
   storeName: string;
   address: string;
