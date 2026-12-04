@@ -358,7 +358,7 @@ export function buildEpsonXReportXml(settings: EpsonFiscalSettings): string {
     sanitizeEpsonXmlDescription(settings.operator || '1', 8)
   );
   return `<?xml version="1.0" encoding="utf-8"?>
-<s:Envelope xmlns:s="http://xmlsoap.org">
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
   <s:Body>
     <printerFiscalReport>
       <printXReport operator="${op}" />
@@ -372,7 +372,7 @@ export function buildEpsonZReportXml(settings: EpsonFiscalSettings): string {
     sanitizeEpsonXmlDescription(settings.operator || '1', 8)
   );
   return `<?xml version="1.0" encoding="utf-8"?>
-<s:Envelope xmlns:s="http://xmlsoap.org">
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
   <s:Body>
     <printerFiscalReport>
       <printZReport operator="${op}" />
