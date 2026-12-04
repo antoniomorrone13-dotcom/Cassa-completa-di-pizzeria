@@ -246,6 +246,11 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
     );
   }, [activeSession, hasCountedCashInput, parsedCountedCash]);
 
+  const latestZForSelectedDate = useMemo(
+    () => zRegister.find((rec) => rec.businessDay === selectedDate) ?? null,
+    [zRegister, selectedDate]
+  );
+
   const activeRtSettings = epsonSettings || loadEpsonFiscalSettings();
   const isCustomRtActive = activeRtSettings.activeDriver === 'custom-q3x-rt';
 
@@ -278,6 +283,7 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
         businessDay: selectedDate,
         receiptsCount: summary.validCount,
         voidedCount: summary.voidedCount,
+        voidedTotal: summary.voidedTotal,
         totalGross:
           summary.totalGross > 0
             ? summary.totalGross
@@ -304,7 +310,11 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
   const handlePrintClosure = () => {
     setShowPrintableClosure(true);
     setTimeout(() => {
-      window.print();
+      try {
+        window.print();
+      } catch {
+        // ignore iframe print restrictions
+      }
     }, 80);
   };
 
@@ -322,6 +332,7 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
       businessDay: selectedDate,
       receiptsCount: summary.validCount,
       voidedCount: summary.voidedCount,
+      voidedTotal: summary.voidedTotal,
       totalGross: summary.totalGross,
       cashTotal: summary.cashTotal,
       cardTotal: summary.cardTotal,
@@ -380,6 +391,7 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
       businessDay: selectedDate,
       receiptsCount: summary.validCount,
       voidedCount: summary.voidedCount,
+      voidedTotal: summary.voidedTotal,
       totalGross: summary.totalGross,
       cashTotal: summary.cashTotal,
       cardTotal: summary.cardTotal,
@@ -1249,6 +1261,41 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
                 </span>
               </div>
             </div>
+
+            {/* Agenzia delle Entrate transmission outcome (included in print & summary) */}
+            <div
+              className={`rounded-xl border px-3.5 py-3 text-xs space-y-1 ${
+                latestZForSelectedDate?.adEStatus === 'inviata'
+                  ? 'border-emerald-200 bg-emerald-50/70 text-emerald-950'
+                  : 'border-red-200 bg-red-50/70 text-red-950'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 font-extrabold">
+                <span>Esito Agenzia delle Entrate</span>
+                <span>
+                  {latestZForSelectedDate
+                    ? latestZForSelectedDate.adEStatus === 'inviata'
+                      ? `INVIATA (Z#${String(latestZForSelectedDate.zNumber).padStart(3, '0')})`
+                      : `NON INVIATA (Z#${String(latestZForSelectedDate.zNumber).padStart(3, '0')})`
+                    : 'NON INVIATA'}
+                </span>
+              </div>
+              <p className="text-[11px] opacity-90">
+                {latestZForSelectedDate
+                  ? latestZForSelectedDate.adEMessage
+                  : 'Nessuna chiusura fiscale Z inviata per questa giornata.'}
+              </p>
+              {latestZForSelectedDate?.adESentAt && (
+                <p className="text-[11px] font-mono-num opacity-85">
+                  Trasmessa il {formatDateTime(latestZForSelectedDate.adESentAt)}
+                </p>
+              )}
+              {unsentZClosures.length > 0 && (
+                <p className="text-[11px] font-bold">
+                  Chiusure Z non inviate in sospeso: {unsentZClosures.length}
+                </p>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -1447,8 +1494,12 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
                           </div>
                         </td>
                         <td className="py-3.5 px-4 text-right font-mono-num text-stone-700">
-                          {rec.receiptsCount} validi
-                          {rec.voidedCount > 0 ? ` · ${rec.voidedCount} ann.` : ''}
+                          <div>{rec.receiptsCount} validi</div>
+                          {(rec.voidedCount > 0 || (rec.voidedTotal ?? 0) > 0) && (
+                            <div className="text-[11px] text-red-700">
+                              {rec.voidedCount} ann. ({formatCurrency(rec.voidedTotal ?? 0)})
+                            </div>
+                          )}
                         </td>
                         <td className="py-3.5 px-4 text-right font-mono-num">
                           <div className="font-extrabold text-stone-900">

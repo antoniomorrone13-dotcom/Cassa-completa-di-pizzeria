@@ -35,6 +35,7 @@ import {
 import {
   ArubaSdiSettings,
   Category,
+  ClosureXmlSummary,
   ComandaPrinterProtocol,
   EpsonFiscalSettings,
   HardwareConnections,
@@ -60,6 +61,7 @@ interface SettingsViewProps {
   products: Product[];
   availableCategories?: Category[];
   storeSettings: StoreSettings;
+  closureSummary?: ClosureXmlSummary;
   epsonSettings?: EpsonFiscalSettings;
   onUpdateEpsonSettings?: (settings: EpsonFiscalSettings) => void;
   onAddProduct: (product: Omit<Product, 'id'>) => void | Promise<unknown>;
@@ -102,6 +104,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   products,
   availableCategories,
   storeSettings,
+  closureSummary,
   epsonSettings: externalEpsonSettings,
   onUpdateEpsonSettings,
   onAddProduct,
@@ -700,6 +703,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <EpsonFiscalSettingsPanel
             settings={activeEpsonSettings}
             storeSettings={storeSettings}
+            closureSummary={closureSummary}
             onChangeSettings={handleEpsonSettingsChange}
           />
 

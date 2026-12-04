@@ -86,9 +86,14 @@ import {
   DispatchResult,
   sendComandaToPrinter,
   sendCorrispettiviClosureToRt,
+  sendReceiptToRt,
   verifyRawBtSwitch,
 } from '../services/hardwareBridge';
-import { loadEpsonFiscalSettings } from '../services/epsonFiscalService';
+import {
+  buildEpsonFiscalReceiptXml,
+  loadEpsonFiscalSettings,
+  sendEpsonFiscalXml,
+} from '../services/epsonFiscalService';
 import { loadRubricaClienti } from '../services/rubricaClientiService';
 import {
   UNSENT_Z_SLIP_EVENT,
@@ -768,15 +773,35 @@ export function PuntoCassaApp({
     [receipts, todayKey]
   );
 
-  const todayValidTotal = useMemo(
-    () =>
-      roundCurrency(
-        todayReceipts
-          .filter((r) => r.status === 'completed')
-          .reduce((acc, r) => acc + r.totalGross, 0)
-      ),
-    [todayReceipts]
-  );
+  const todayClosureSummary = useMemo(() => {
+    const valid = todayReceipts.filter((r) => r.status === 'completed');
+    const voided = todayReceipts.filter((r) => r.status === 'voided');
+    let cashTotal = 0;
+    let cardTotal = 0;
+    let totalGross = 0;
+    for (const r of valid) {
+      totalGross = roundCurrency(totalGross + r.totalGross);
+      if (r.paymentMethod === 'Contanti') {
+        cashTotal = roundCurrency(cashTotal + r.totalGross);
+      } else {
+        cardTotal = roundCurrency(cardTotal + r.totalGross);
+      }
+    }
+    const voidedTotal = roundCurrency(
+      voided.reduce((acc, r) => acc + r.totalGross, 0)
+    );
+    return {
+      businessDay: todayKey,
+      receiptsCount: valid.length,
+      voidedCount: voided.length,
+      voidedTotal,
+      totalGross,
+      cashTotal,
+      cardTotal,
+    };
+  }, [todayReceipts, todayKey]);
+
+  const todayValidTotal = todayClosureSummary.totalGross;
 
   const nextProgressiveNumber = useMemo(() => {
     if (todayReceipts.length === 0) return 1;
@@ -1281,6 +1306,9 @@ export function PuntoCassaApp({
       );
       const valid = dayReceipts.filter((r) => r.status === 'completed');
       const voided = dayReceipts.filter((r) => r.status === 'voided');
+      const voidedTotal = roundCurrency(
+        voided.reduce((s, r) => s + r.totalGross, 0)
+      );
       const totalGross = Math.max(
         roundCurrency(valid.reduce((s, r) => s + r.totalGross, 0)),
         roundCurrency(
@@ -1298,6 +1326,7 @@ export function PuntoCassaApp({
             businessDayLabel: openBusinessDay,
             receiptsCount: valid.length,
             voidedCount: voided.length,
+            voidedTotal,
             totalGross,
             cashExpected: activeCashSession.totaleContantiAtteso,
             cashCounted: countedCash,
@@ -1330,7 +1359,7 @@ export function PuntoCassaApp({
               ok: true,
               simulated: false,
               endpointUrl: activeConnections.rt.endpointUrl,
-              xmlSent: buildCustomQ3xZReportXml(),
+              xmlSent: rtResult.xmlSent || buildCustomQ3xZReportXml(),
               message: rtResult.message,
             }
           : null;
@@ -1342,6 +1371,7 @@ export function PuntoCassaApp({
         businessDay: openBusinessDay,
         receiptsCount: valid.length,
         voidedCount: voided.length,
+        voidedTotal,
         totalGross,
         cashTotal: activeCashSession.venditeContanti,
         cardTotal: activeCashSession.totaleCarta,
@@ -1580,7 +1610,7 @@ export function PuntoCassaApp({
     }
   };
 
-  // Void receipt from Cassa, detail modal, or history (inserts compensating uscita and restores giacenza on Supabase)
+  // Void receipt from Cassa, detail modal, or history (inserts compensating uscita, restores giacenza on Supabase, and prints the voided receipt)
   const handleVoidReceipt = async (receiptId: string) => {
     const target = receipts.find((r) => r.id === receiptId);
     if (!target || target.status === 'voided') return;
@@ -1592,34 +1622,76 @@ export function PuntoCassaApp({
         activeCashSession?.session.id ?? null
       );
 
+      const voidedReceipt: Receipt = {
+        ...target,
+        status: 'voided',
+        voidedAt: new Date().toISOString(),
+      };
+
       let voidSlipNotice = '';
+      let printedToDevice = false;
+
       if (
         epsonSettings.activeDriver === 'custom-q3x-rt' &&
         epsonSettings.customQ3x.workMode === 'real'
       ) {
         const voidXml = buildCustomQ3xVoidReceiptSlipXml(
-          target,
+          voidedReceipt,
           storeSettings,
           epsonSettings.customQ3x.operator
         );
         const res = await sendCustomQ3xXml(voidXml, epsonSettings.customQ3x);
         if (res.ok) {
-          voidSlipNotice = ' · Promemoria annullo stampato su Custom Q3X-F RT.';
+          printedToDevice = true;
+          voidSlipNotice = ' · Scontrino annullato stampato su Custom Q3X-F RT.';
+        }
+      } else if (
+        epsonSettings.activeDriver === 'epson-rt' &&
+        epsonSettings.workMode === 'real'
+      ) {
+        const voidXml = buildEpsonFiscalReceiptXml(voidedReceipt, epsonSettings);
+        const res = await sendEpsonFiscalXml(voidXml, epsonSettings);
+        if (res.ok) {
+          printedToDevice = true;
+          voidSlipNotice = ' · Scontrino annullato stampato su Epson RT.';
         }
       }
 
-      setActiveReceiptModal((prev) =>
-        prev && prev.receipt.id === receiptId
-          ? {
-              ...prev,
-              receipt: {
-                ...prev.receipt,
-                status: 'voided',
-                voidedAt: new Date().toISOString(),
-              },
-            }
-          : prev
-      );
+      if (
+        !printedToDevice &&
+        activeConnections.rt.enabled &&
+        activeConnections.rt.protocol !== 'system-print'
+      ) {
+        const rtRes = await sendReceiptToRt(
+          activeConnections.rt,
+          voidedReceipt,
+          storeSettings
+        );
+        if (rtRes.ok) {
+          printedToDevice = true;
+          voidSlipNotice = ' · Scontrino annullato inviato alla stampante RT.';
+        }
+      }
+
+      if (!printedToDevice) {
+        setIsVoidModalOpen(false);
+        setActiveReceiptModal({ receipt: voidedReceipt, justCompleted: false });
+        window.setTimeout(() => {
+          try {
+            window.print();
+          } catch {
+            // ignore iframe print restrictions
+          }
+        }, 180);
+        voidSlipNotice = ' · Stampa scontrino annullato avviata.';
+      } else {
+        setActiveReceiptModal((prev) =>
+          prev && prev.receipt.id === receiptId
+            ? { ...prev, receipt: voidedReceipt }
+            : prev
+        );
+      }
+
       setEpsonSuccessToast(
         `Scontrino #${String(target.progressiveNumber).padStart(
           3,
@@ -2838,6 +2910,7 @@ export function PuntoCassaApp({
           products={products}
           availableCategories={catalogCategories}
           storeSettings={storeSettings}
+          closureSummary={todayClosureSummary}
           epsonSettings={epsonSettings}
           onUpdateEpsonSettings={setEpsonSettings}
           onAddProduct={handleAddProduct}
@@ -3025,6 +3098,7 @@ export function PuntoCassaApp({
         isOpen={isImpostazioniCassaOpen}
         settings={epsonSettings}
         storeSettings={storeSettings}
+        closureSummary={todayClosureSummary}
         onChangeSettings={setEpsonSettings}
         onClose={() => setIsImpostazioniCassaOpen(false)}
       />

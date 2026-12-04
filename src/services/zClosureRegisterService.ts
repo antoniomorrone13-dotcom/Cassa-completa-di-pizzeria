@@ -1,4 +1,5 @@
 import {
+  ClosureXmlSummary,
   EpsonFiscalSettings,
   StoreSettings,
   ZClosureRecord,
@@ -7,6 +8,7 @@ import {
 import { formatCurrency, getLocalDateKey, roundCurrency } from '../utils/posCalculations';
 import {
   CustomQ3xDispatchResult,
+  buildCustomQ3xClosureSummarySlipXml,
   buildCustomQ3xEndpoint,
   buildCustomQ3xUnsentZClosuresSlipXml,
   buildCustomQ3xZReportXml,
@@ -15,6 +17,7 @@ import {
 } from './customQ3xRtService';
 import {
   EpsonPrintDispatchResult,
+  buildEpsonClosureSummaryXml,
   buildEpsonFiscalEndpoint,
   buildEpsonNonFiscalLinesXml,
   buildEpsonZReportXml,
@@ -242,6 +245,7 @@ export async function executeAndRegisterZClosure(params: {
   businessDay?: string;
   receiptsCount?: number;
   voidedCount?: number;
+  voidedTotal?: number;
   totalGross?: number;
   cashTotal?: number;
   cardTotal?: number;
@@ -261,6 +265,7 @@ export async function executeAndRegisterZClosure(params: {
     businessDay = getLocalDateKey(),
     receiptsCount = 0,
     voidedCount = 0,
+    voidedTotal = 0,
     totalGross = 0,
     cashTotal = 0,
     cardTotal = 0,
@@ -278,6 +283,8 @@ export async function executeAndRegisterZClosure(params: {
   const endpointUrl = isCustom
     ? buildCustomQ3xEndpoint(rtSettings.customQ3x.ipAddress)
     : buildEpsonFiscalEndpoint(rtSettings);
+
+  const roundedVoidedTotal = roundCurrency(voidedTotal);
 
   let dispatch: CustomQ3xDispatchResult | EpsonPrintDispatchResult;
   if (preExecutedDispatch) {
@@ -325,6 +332,51 @@ export async function executeAndRegisterZClosure(params: {
     ? 'Simulazione offline: corrispettivi NON trasmessi all’Agenzia delle Entrate.'
     : `Invio Agenzia delle Entrate non riuscito: ${dispatch.message}`;
 
+  const pendingUnsentCount = isSentToAdE
+    ? 0
+    : getUnsentZClosures().length + 1;
+
+  const closureSummary: ClosureXmlSummary = {
+    businessDay,
+    receiptsCount,
+    voidedCount,
+    voidedTotal: roundedVoidedTotal,
+    totalGross: roundCurrency(totalGross),
+    cashTotal: roundCurrency(cashTotal),
+    cardTotal: roundCurrency(cardTotal),
+    adEStatus: isSentToAdE ? 'inviata' : 'non_inviata',
+    adESentAt: isSentToAdE ? nowIso : undefined,
+    adEMessage,
+    unsentZCount: pendingUnsentCount,
+  };
+
+  const summaryXml = isCustom
+    ? buildCustomQ3xClosureSummarySlipXml(
+        closureSummary,
+        storeSettings,
+        rtSettings.customQ3x.operator
+      )
+    : buildEpsonClosureSummaryXml(closureSummary, rtSettings, storeSettings);
+
+  if (!preExecutedDispatch && !skipRtCall && isSentToAdE) {
+    if (isCustom) {
+      await sendCustomQ3xXml(summaryXml, rtSettings.customQ3x);
+    } else {
+      await sendEpsonFiscalXml(summaryXml, rtSettings);
+    }
+  }
+
+  const hasSummaryInXml =
+    /Totale Annullamenti/i.test(dispatch.xmlSent) &&
+    /Agenzia/i.test(dispatch.xmlSent);
+  const finalXmlSent = hasSummaryInXml
+    ? dispatch.xmlSent
+    : `${dispatch.xmlSent}\n\n${summaryXml}`;
+  dispatch = {
+    ...dispatch,
+    xmlSent: finalXmlSent,
+  };
+
   const appended = appendZClosureRecord({
     timestamp: nowIso,
     businessDay,
@@ -333,13 +385,14 @@ export async function executeAndRegisterZClosure(params: {
     endpointUrl,
     receiptsCount,
     voidedCount,
+    voidedTotal: roundedVoidedTotal,
     totalGross: roundCurrency(totalGross),
     cashTotal: roundCurrency(cashTotal),
     cardTotal: roundCurrency(cardTotal),
     adEStatus: isSentToAdE ? 'inviata' : 'non_inviata',
     adESentAt: isSentToAdE ? nowIso : undefined,
     adEMessage,
-    xmlSent: dispatch.xmlSent,
+    xmlSent: finalXmlSent,
   });
 
   let slipPayload: UnsentZSlipPayload | undefined;

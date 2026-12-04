@@ -239,6 +239,9 @@ export default function App() {
           );
           const valid = dayReceipts.filter((r) => r.status === 'completed');
           const voided = dayReceipts.filter((r) => r.status === 'voided');
+          const voidedTotal = roundCurrency(
+            voided.reduce((s, r) => s + r.totalGross, 0)
+          );
           const totalGross = Math.max(
             roundCurrency(valid.reduce((s, r) => s + r.totalGross, 0)),
             roundCurrency(
@@ -254,6 +257,7 @@ export default function App() {
               businessDayLabel: openBusinessDay,
               receiptsCount: valid.length,
               voidedCount: voided.length,
+              voidedTotal,
               totalGross,
               cashExpected: activeSession.totaleContantiAtteso,
               cashCounted: countedCash,

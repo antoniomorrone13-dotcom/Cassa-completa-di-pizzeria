@@ -6,6 +6,7 @@ import {
   Receipt,
   RtConfig,
   StoreSettings,
+  ZClosureAdEStatus,
 } from '../types/pos';
 import {
   calculateLineTotal,
@@ -123,6 +124,8 @@ function buildEpsonEposXml(
   openCashDrawer: boolean
 ): string {
   const isVentilated = (receipt.vatMode ?? 'ventilata') === 'ventilata';
+  const isVoided = receipt.status === 'voided';
+  const numLabel = String(receipt.progressiveNumber).padStart(3, '0');
   const lines: string[] = [];
 
   lines.push(`<text align="center"/>`);
@@ -133,7 +136,12 @@ function buildEpsonEposXml(
     lines.push(`<text>${escapeXml(storeSettings.phone)}&#10;</text>`);
   }
   lines.push(`<text>--------------------------------&#10;</text>`);
+  if (isVoided) {
+    lines.push(`<text align="center" em="true" dh="true">*** SCONTRINO ANNULLATO ***&#10;</text>`);
+    lines.push(`<text em="false" dh="false">Annullo Scontrino #${numLabel}&#10;</text>`);
+  }
   lines.push(`<text align="left"/>`);
+  lines.push(`<text>Scontrino #${numLabel}&#10;</text>`);
 
   for (const item of receipt.items) {
     const lineTotal = calculateLineTotal(item.unit, item.unitPrice, item.quantityOrGrams);
@@ -157,13 +165,15 @@ function buildEpsonEposXml(
 
   lines.push(`<text>--------------------------------&#10;</text>`);
   lines.push(
-    `<text em="true" dh="true">TOTALE: ${escapeXml(formatCurrency(receipt.totalGross))}&#10;</text>`
+    `<text em="true" dh="true">${isVoided ? 'TOTALE ANNULLATO' : 'TOTALE'}: ${escapeXml(
+      formatCurrency(receipt.totalGross)
+    )}&#10;</text>`
   );
   lines.push(`<text em="false" dh="false">Pagamento: ${escapeXml(receipt.paymentMethod)}&#10;</text>`);
-  if (receipt.paymentMethod === 'Contanti' && typeof receipt.cashReceived === 'number') {
+  if (!isVoided && receipt.paymentMethod === 'Contanti' && typeof receipt.cashReceived === 'number') {
     lines.push(`<text>Contanti: ${escapeXml(formatCurrency(receipt.cashReceived))}&#10;</text>`);
   }
-  if (receipt.paymentMethod === 'Contanti' && typeof receipt.changeGiven === 'number') {
+  if (!isVoided && receipt.paymentMethod === 'Contanti' && typeof receipt.changeGiven === 'number') {
     lines.push(`<text>Resto: ${escapeXml(formatCurrency(receipt.changeGiven))}&#10;</text>`);
   }
   if (storeSettings.receiptFooter) {
@@ -171,7 +181,7 @@ function buildEpsonEposXml(
   }
   lines.push(`<feed line="3"/>`);
   lines.push(`<cut type="feed"/>`);
-  if (openCashDrawer && receipt.paymentMethod === 'Contanti') {
+  if (openCashDrawer && !isVoided && receipt.paymentMethod === 'Contanti') {
     lines.push(`<pulse drawer="drawer_1" time="pulse_100"/>`);
   }
 
@@ -192,6 +202,7 @@ function buildEscPosReceiptBytes(
 ): Uint8Array {
   const encoder = new TextEncoder();
   const isVentilated = (receipt.vatMode ?? 'ventilata') === 'ventilata';
+  const isVoided = receipt.status === 'voided';
   const chunks: number[] = [];
 
   const pushBytes = (...bytes: number[]) => chunks.push(...bytes);
@@ -218,6 +229,12 @@ function buildEscPosReceiptBytes(
   }
   pushText('--------------------------------\n');
 
+  if (isVoided) {
+    pushBytes(0x1b, 0x45, 0x01, 0x1d, 0x21, 0x01);
+    pushText('*** SCONTRINO ANNULLATO ***\n');
+    pushBytes(0x1d, 0x21, 0x00, 0x1b, 0x45, 0x00);
+  }
+
   // Left align
   pushBytes(0x1b, 0x61, 0x00);
   pushText(`Scontrino #${String(receipt.progressiveNumber).padStart(3, '0')}\n`);
@@ -238,13 +255,15 @@ function buildEscPosReceiptBytes(
 
   pushText('--------------------------------\n');
   pushBytes(0x1b, 0x45, 0x01);
-  pushText(`TOTALE: ${formatCurrency(receipt.totalGross)}\n`);
+  pushText(
+    `${isVoided ? 'TOTALE ANNULLATO' : 'TOTALE'}: ${formatCurrency(receipt.totalGross)}\n`
+  );
   pushBytes(0x1b, 0x45, 0x00);
   pushText(`Pagamento: ${receipt.paymentMethod}\n`);
-  if (receipt.paymentMethod === 'Contanti' && typeof receipt.cashReceived === 'number') {
+  if (!isVoided && receipt.paymentMethod === 'Contanti' && typeof receipt.cashReceived === 'number') {
     pushText(`Ricevuto: ${formatCurrency(receipt.cashReceived)}\n`);
   }
-  if (receipt.paymentMethod === 'Contanti' && typeof receipt.changeGiven === 'number') {
+  if (!isVoided && receipt.paymentMethod === 'Contanti' && typeof receipt.changeGiven === 'number') {
     pushText(`Resto: ${formatCurrency(receipt.changeGiven)}\n`);
   }
 
@@ -258,7 +277,7 @@ function buildEscPosReceiptBytes(
   pushBytes(0x1d, 0x56, 0x42, 0x00);
 
   // Open drawer pulse (ESC p 0 25 250) on cash
-  if (openCashDrawer && receipt.paymentMethod === 'Contanti') {
+  if (openCashDrawer && !isVoided && receipt.paymentMethod === 'Contanti') {
     pushBytes(0x1b, 0x70, 0x00, 0x19, 0xfa);
   }
 
@@ -271,8 +290,11 @@ function buildRtJsonPayload(
   openCashDrawer: boolean
 ) {
   const isVentilated = (receipt.vatMode ?? 'ventilata') === 'ventilata';
+  const isVoided = receipt.status === 'voided';
   return {
-    type: 'FISCAL_RECEIPT',
+    type: isVoided ? 'VOIDED_RECEIPT' : 'FISCAL_RECEIPT',
+    status: receipt.status,
+    voidedAt: receipt.voidedAt ?? null,
     progressiveNumber: receipt.progressiveNumber,
     timestamp: receipt.timestamp,
     store: {
@@ -304,7 +326,7 @@ function buildRtJsonPayload(
       cashReceived: receipt.cashReceived ?? null,
       changeGiven: receipt.changeGiven ?? null,
     },
-    openCashDrawer: openCashDrawer && receipt.paymentMethod === 'Contanti',
+    openCashDrawer: openCashDrawer && !isVoided && receipt.paymentMethod === 'Contanti',
   };
 }
 
@@ -314,6 +336,7 @@ export interface DispatchResult {
   transactionRef?: string;
   needsLocalBridge?: boolean;
   rawBtIntentLaunched?: boolean;
+  xmlSent?: string;
 }
 
 function evaluatePosJsonResponse(
@@ -641,9 +664,16 @@ export async function sendReceiptToRt(
     };
   }
 
+  const isVoided = receipt.status === 'voided';
+  const docLabel = isVoided ? 'Scontrino annullato' : 'Scontrino';
+
   if (config.protocol === 'system-print') {
     window.setTimeout(() => {
-      window.print();
+      try {
+        window.print();
+      } catch {
+        // ignore iframe print restrictions
+      }
     }, 150);
     return { ok: true, message: 'Finestra di stampa inviata al driver di sistema.' };
   }
@@ -656,7 +686,7 @@ export async function sendReceiptToRt(
         config.autoOpenCashDrawer
       );
       await writeSerialBytes('rt', config.serialBaudRate || 9600, bytes);
-      return { ok: true, message: 'Scontrino inviato al Registratore di Cassa via USB/Seriale.' };
+      return { ok: true, message: `${docLabel} inviato al Registratore di Cassa via USB/Seriale.` };
     } catch (err) {
       return {
         ok: false,
@@ -704,7 +734,7 @@ export async function sendReceiptToRt(
 
     return {
       ok: true,
-      message: 'Scontrino inviato al Registratore di Cassa.',
+      message: `${docLabel} inviato al Registratore di Cassa.`,
     };
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
@@ -731,12 +761,15 @@ export interface CorrispettiviClosurePayload {
   businessDayLabel: string;
   receiptsCount: number;
   voidedCount: number;
+  voidedTotal: number;
   totalGross: number;
   cashExpected: number;
   cashCounted: number;
   cashDifference: number;
   cardTotal: number;
   vatMode: 'ventilata' | 'analitica';
+  adEStatus?: ZClosureAdEStatus;
+  adEMessage?: string;
 }
 
 function buildEscPosCorrispettiviBytes(
@@ -752,6 +785,13 @@ function buildEscPosCorrispettiviBytes(
       chunks.push(encoded[i]);
     }
   };
+  const adELabel =
+    payload.adEStatus === 'non_inviata' ? 'NON INVIATA' : 'INVIATA VIA RT';
+  const adEDetail =
+    payload.adEMessage ||
+    (payload.adEStatus === 'non_inviata'
+      ? 'Corrispettivi non trasmessi ad AdE'
+      : 'Trasmissione telematica Agenzia Entrate');
 
   pushBytes(0x1b, 0x40);
   pushBytes(0x1b, 0x61, 0x01);
@@ -765,12 +805,18 @@ function buildEscPosCorrispettiviBytes(
   pushBytes(0x1b, 0x61, 0x00);
   pushText(`Scontrini emessi: ${payload.receiptsCount}\n`);
   pushText(`Scontrini annullati: ${payload.voidedCount}\n`);
+  pushText(`Totale Annullamenti: ${formatCurrency(payload.voidedTotal)}\n`);
   pushText(`Regime: ${payload.vatMode === 'ventilata' ? 'Ventilazione IVA (VI)' : 'Analitica'}\n`);
   pushText(`Totale Corrispettivi: ${formatCurrency(payload.totalGross)}\n`);
   pushText(`Incasso POS / Carte: ${formatCurrency(payload.cardTotal)}\n`);
   pushText(`Contanti Attesi: ${formatCurrency(payload.cashExpected)}\n`);
   pushText(`Contanti Contati: ${formatCurrency(payload.cashCounted)}\n`);
   pushText(`Differenza Cassetto: ${formatCurrency(payload.cashDifference)}\n`);
+  pushText('--------------------------------\n');
+  pushBytes(0x1b, 0x45, 0x01);
+  pushText(`Esito Agenzia Entrate: ${adELabel}\n`);
+  pushBytes(0x1b, 0x45, 0x00);
+  pushText(`${adEDetail}\n`);
   pushText('\n\n\n');
   pushBytes(0x1d, 0x56, 0x42, 0x00);
 
@@ -781,6 +827,14 @@ function buildEpsonCorrispettiviXml(
   payload: CorrispettiviClosurePayload,
   storeSettings: StoreSettings
 ): string {
+  const adELabel =
+    payload.adEStatus === 'non_inviata' ? 'NON INVIATA' : 'INVIATA VIA RT';
+  const adEDetail =
+    payload.adEMessage ||
+    (payload.adEStatus === 'non_inviata'
+      ? 'Corrispettivi non trasmessi ad AdE'
+      : 'Trasmissione telematica Agenzia Entrate');
+
   const lines = [
     '<text align="center"/>',
     `<text smooth="true" dh="true" dw="true">${escapeXml(storeSettings.storeName)}&#10;</text>`,
@@ -790,11 +844,15 @@ function buildEpsonCorrispettiviXml(
     '<text>--------------------------------&#10;</text>',
     '<text align="left"/>',
     `<text>Scontrini validi: ${payload.receiptsCount} (annullati: ${payload.voidedCount})&#10;</text>`,
+    `<text>Totale Annullamenti: ${escapeXml(formatCurrency(payload.voidedTotal))}&#10;</text>`,
     `<text em="true" dh="true">TOTALE CORRISPETTIVI: ${escapeXml(formatCurrency(payload.totalGross))}&#10;</text>`,
     `<text em="false" dh="false">POS / Carte: ${escapeXml(formatCurrency(payload.cardTotal))}&#10;</text>`,
     `<text>Contanti Attesi: ${escapeXml(formatCurrency(payload.cashExpected))}&#10;</text>`,
     `<text>Contanti Contati: ${escapeXml(formatCurrency(payload.cashCounted))}&#10;</text>`,
     `<text>Differenza: ${escapeXml(formatCurrency(payload.cashDifference))}&#10;</text>`,
+    '<text>--------------------------------&#10;</text>',
+    `<text em="true">Esito Agenzia Entrate: ${escapeXml(adELabel)}&#10;</text>`,
+    `<text em="false">${escapeXml(adEDetail)}&#10;</text>`,
     '<feed line="3"/>',
     '<cut type="feed"/>',
   ];
@@ -870,13 +928,16 @@ export async function sendCorrispettiviClosureToRt(
 
   try {
     const isEpson = config.protocol === 'epson-epos-xml';
+    const xmlBody = isEpson
+      ? buildEpsonCorrispettiviXml(payload, storeSettings)
+      : undefined;
     const response = await fetch(url.toString(), {
       method: 'POST',
       headers: {
         'Content-Type': isEpson ? 'text/xml; charset=utf-8' : 'application/json',
       },
       body: isEpson
-        ? buildEpsonCorrispettiviXml(payload, storeSettings)
+        ? xmlBody
         : JSON.stringify({
             type: 'Z_CLOSURE_CORRISPETTIVI',
             action: 'INVIO_CORRISPETTIVI',
@@ -895,12 +956,14 @@ export async function sendCorrispettiviClosureToRt(
       const errText = await response.text().catch(() => '');
       return {
         ok: false,
+        xmlSent: xmlBody,
         message: `Registratore RT HTTP ${response.status}${errText ? `: ${errText.slice(0, 120)}` : ''}`,
       };
     }
 
     return {
       ok: true,
+      xmlSent: xmlBody,
       message: 'Corrispettivi inviati e chiusura registrata su Cassa RT.',
     };
   } catch (err) {

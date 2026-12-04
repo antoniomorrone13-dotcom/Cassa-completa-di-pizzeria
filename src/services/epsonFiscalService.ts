@@ -1,4 +1,5 @@
 import {
+  ClosureXmlSummary,
   EpsonFiscalSettings,
   EpsonHttpProtocol,
   EpsonWorkMode,
@@ -6,7 +7,11 @@ import {
   Receipt,
   StoreSettings,
 } from '../types/pos';
-import { calculateLineTotal, roundCurrency } from '../utils/posCalculations';
+import {
+  calculateLineTotal,
+  formatCurrency,
+  roundCurrency,
+} from '../utils/posCalculations';
 
 import {
   DEFAULT_CUSTOM_Q3X_SETTINGS,
@@ -403,6 +408,65 @@ export function buildEpsonZReportXml(settings: EpsonFiscalSettings): string {
     </printerFiscalReport>
   </s:Body>
 </s:Envelope>`;
+}
+
+export function buildEpsonClosureSummaryXml(
+  summary: ClosureXmlSummary,
+  settings: EpsonFiscalSettings,
+  storeSettings?: StoreSettings
+): string {
+  const storeName = sanitizeEpsonXmlDescription(
+    storeSettings?.storeName || 'Cassa Pizzeria Morrone',
+    38
+  );
+  const voidedCount = summary.voidedCount ?? 0;
+  const voidedTotal = roundCurrency(summary.voidedTotal ?? 0);
+  const totalGross = roundCurrency(summary.totalGross ?? 0);
+  const cashTotal = roundCurrency(summary.cashTotal ?? 0);
+  const cardTotal = roundCurrency(summary.cardTotal ?? 0);
+  const adEStatusLine =
+    summary.adEStatus === 'inviata'
+      ? 'Esito Agenzia Entrate: INVIATA'
+      : 'Esito Agenzia Entrate: NON INVIATA';
+  const adESentLabel = summary.adESentAt
+    ? new Date(summary.adESentAt).toLocaleString('it-IT', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : null;
+  const adEDetail = summary.adEMessage
+    ? sanitizeEpsonXmlDescription(summary.adEMessage, 40)
+    : summary.adEStatus === 'inviata'
+    ? 'Trasmissione telematica confermata'
+    : 'Corrispettivi non trasmessi ad AdE';
+
+  const lines: string[] = [
+    '========================================',
+    storeName,
+    'RIEPILOGO CHIUSURA CASSA (Z)',
+    ...(summary.businessDay ? [`Giornata: ${summary.businessDay}`] : []),
+    '----------------------------------------',
+    `Scontrini validi: ${summary.receiptsCount ?? 0}`,
+    `Scontrini annullati: ${voidedCount}`,
+    `Totale Annullamenti: ${formatCurrency(voidedTotal)}`,
+    '----------------------------------------',
+    `Contanti: ${formatCurrency(cashTotal)}`,
+    `POS / Carte: ${formatCurrency(cardTotal)}`,
+    `TOTALE CORRISPETTIVI: ${formatCurrency(totalGross)}`,
+    '----------------------------------------',
+    adEStatusLine,
+    ...(adESentLabel ? [`Data invio AdE: ${adESentLabel}`] : []),
+    adEDetail,
+    ...(typeof summary.unsentZCount === 'number' && summary.unsentZCount > 0
+      ? [`Chiusure Z non inviate: ${summary.unsentZCount}`]
+      : []),
+    '========================================',
+  ];
+
+  return buildEpsonNonFiscalLinesXml(lines, settings);
 }
 
 export function buildEpsonNonFiscalLinesXml(

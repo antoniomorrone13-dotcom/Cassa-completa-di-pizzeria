@@ -39,7 +39,11 @@ export const ReceiptDetailModal: React.FC<ReceiptDetailModalProps> = ({
   if (!receipt) return null;
 
   const handlePrint = () => {
-    window.print();
+    try {
+      window.print();
+    } catch {
+      // ignore iframe print restrictions
+    }
   };
 
   const handleSendToRt = async () => {
@@ -142,9 +146,16 @@ export const ReceiptDetailModal: React.FC<ReceiptDetailModalProps> = ({
                 </p>
               )}
               {receipt.status === 'voided' && (
-                <p className="mt-1.5 font-sans font-bold text-red-700 uppercase">
-                  *** SCONTRINO ANNULLATO ***
-                </p>
+                <div className="mt-1.5">
+                  <p className="font-sans font-bold text-red-700 uppercase">
+                    *** SCONTRINO ANNULLATO ***
+                  </p>
+                  {receipt.voidedAt && (
+                    <p className="text-[10px] text-red-600">
+                      Annullato il {formatDateTime(receipt.voidedAt)}
+                    </p>
+                  )}
+                </div>
               )}
             </div>
 

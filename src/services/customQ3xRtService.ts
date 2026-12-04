@@ -1,4 +1,5 @@
 import {
+  ClosureXmlSummary,
   CustomQ3xRtSettings,
   EpsonWorkMode,
   FatturaEmessa,
@@ -7,7 +8,12 @@ import {
   StoreSettings,
   VatRate,
 } from '../types/pos';
-import { calculateLineTotal, formatCurrency, roundCurrency } from '../utils/posCalculations';
+import {
+  calculateLineTotal,
+  formatCurrency,
+  formatWeightOrQty,
+  roundCurrency,
+} from '../utils/posCalculations';
 
 export const DEFAULT_CUSTOM_Q3X_SETTINGS: CustomQ3xRtSettings = {
   ipAddress: '192.168.1.100',
@@ -281,6 +287,78 @@ export function buildCustomQ3xZReportXml(): string {
 }
 
 /**
+ * Generates Custom Q3X-F RT non-fiscal cash closure summary XML (<printerNonFiscal>)
+ * including valid receipts, voided count, and total cancellations amount (Totale Annullamenti).
+ */
+export function buildCustomQ3xClosureSummarySlipXml(
+  summary: ClosureXmlSummary,
+  storeSettings?: StoreSettings,
+  operator: string = '1'
+): string {
+  const op = escapeXmlAttr(sanitizeCustomXmlText(operator || '1', 8));
+  const storeName = sanitizeCustomXmlText(
+    storeSettings?.storeName || 'Cassa Pizzeria Morrone',
+    32
+  );
+  const voidedCount = summary.voidedCount ?? 0;
+  const voidedTotal = roundCurrency(summary.voidedTotal ?? 0);
+  const totalGross = roundCurrency(summary.totalGross ?? 0);
+  const cashTotal = roundCurrency(summary.cashTotal ?? 0);
+  const cardTotal = roundCurrency(summary.cardTotal ?? 0);
+  const adEStatusLine =
+    summary.adEStatus === 'inviata'
+      ? 'Esito AdE: INVIATA'
+      : 'Esito AdE: NON INVIATA';
+  const adESentLabel = summary.adESentAt
+    ? new Date(summary.adESentAt).toLocaleString('it-IT', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : null;
+  const adEDetail = summary.adEMessage
+    ? sanitizeCustomXmlText(summary.adEMessage, 32)
+    : summary.adEStatus === 'inviata'
+    ? 'Trasmessa Agenzia Entrate'
+    : 'Non trasmessa Agenzia Entrate';
+
+  const lines: string[] = [
+    '================================',
+    storeName,
+    'RIEPILOGO CHIUSURA CASSA (Z)',
+    ...(summary.businessDay ? [`Giornata: ${summary.businessDay}`] : []),
+    '--------------------------------',
+    `Scontrini validi: ${summary.receiptsCount ?? 0}`,
+    `Scontrini annullati: ${voidedCount}`,
+    `Totale Annullamenti: ${formatCurrency(voidedTotal)}`,
+    '--------------------------------',
+    `Contanti: ${formatCurrency(cashTotal)}`,
+    `POS / Carte: ${formatCurrency(cardTotal)}`,
+    `TOTALE CORRISPETTIVI: ${formatCurrency(totalGross)}`,
+    '--------------------------------',
+    'AGENZIA DELLE ENTRATE:',
+    adEStatusLine,
+    ...(adESentLabel ? [`Data invio: ${adESentLabel}`] : []),
+    adEDetail,
+    ...(typeof summary.unsentZCount === 'number' && summary.unsentZCount > 0
+      ? [`Z non inviate in sospeso: ${summary.unsentZCount}`]
+      : []),
+    '================================',
+  ];
+
+  return `<?xml version="1.0" encoding="utf-8"?>
+<printerNonFiscal>
+  <beginNonFiscal operator="${op}" />
+  ${lines
+    .map((line) => `<printNormal operator="${op}" data="${escapeXmlAttr(line)}&#10;" />`)
+    .join('\n  ')}
+  <endNonFiscal />
+</printerNonFiscal>`;
+}
+
+/**
  * Printer status probe XML (<printerStatus />) for Custom Q3X-F RT connectivity test.
  */
 export function buildCustomQ3xPrinterStatusXml(): string {
@@ -318,20 +396,63 @@ export function buildCustomQ3xVoidReceiptSlipXml(
 ): string {
   const op = escapeXmlAttr(sanitizeCustomXmlText(operator || '1', 8));
   const numLabel = String(receipt.progressiveNumber).padStart(3, '0');
-  const lines: string[] = [
-    '================================',
-    sanitizeCustomXmlText(storeSettings.storeName || 'Cassa Pizzeria Morrone', 32),
-    'ANNULLAMENTO SCONTRINO',
-    `Scontrino #${numLabel}`,
-    `Importo annullato: ${formatCurrency(receipt.totalGross)}`,
-    `Metodo: ${sanitizeCustomXmlText(receipt.paymentMethod, 22)}`,
-    `Data annullo: ${new Date().toLocaleString('it-IT', {
+  const origDateLabel = new Date(receipt.timestamp).toLocaleString('it-IT', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const voidDateLabel = new Date(receipt.voidedAt || Date.now()).toLocaleString(
+    'it-IT',
+    {
       day: '2-digit',
       month: '2-digit',
       year: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
-    })}`,
+    }
+  );
+
+  const itemLines: string[] = [];
+  for (const item of receipt.items) {
+    const lineTot = calculateLineTotal(
+      item.unit,
+      item.unitPrice,
+      item.quantityOrGrams
+    );
+    const qtyStr = formatWeightOrQty(item.unit, item.quantityOrGrams);
+    itemLines.push(
+      `${sanitizeCustomXmlText(item.name, 22)} ${formatCurrency(lineTot)}`
+    );
+    itemLines.push(
+      `  ${sanitizeCustomXmlText(qtyStr, 10)} x ${formatCurrency(item.unitPrice)}`
+    );
+  }
+
+  const lines: string[] = [
+    '================================',
+    sanitizeCustomXmlText(
+      storeSettings.storeName || 'Cassa Pizzeria Morrone',
+      32
+    ),
+    '*** SCONTRINO ANNULLATO ***',
+    `Scontrino #${numLabel}`,
+    `Emesso: ${origDateLabel}`,
+    `Annullo: ${voidDateLabel}`,
+    '--------------------------------',
+    ...itemLines,
+    ...(receipt.discountAmount > 0
+      ? [
+          `${sanitizeCustomXmlText(
+            receipt.discountLabel || 'Sconto',
+            20
+          )}: -${formatCurrency(receipt.discountAmount)}`,
+        ]
+      : []),
+    '--------------------------------',
+    `TOTALE ANNULLATO: ${formatCurrency(receipt.totalGross)}`,
+    `Metodo: ${sanitizeCustomXmlText(receipt.paymentMethod, 22)}`,
     'DOCUMENTO GESTIONALE ANNULLO',
     '================================',
   ];

@@ -282,6 +282,20 @@ export type ZClosureSource =
   | 'chiusura-cassa'
   | 'overdue-2am';
 
+export interface ClosureXmlSummary {
+  businessDay?: string;
+  receiptsCount?: number;
+  voidedCount?: number;
+  voidedTotal?: number;
+  totalGross?: number;
+  cashTotal?: number;
+  cardTotal?: number;
+  adEStatus?: ZClosureAdEStatus;
+  adESentAt?: string;
+  adEMessage?: string;
+  unsentZCount?: number;
+}
+
 export interface ZClosureRecord {
   id: string;
   zNumber: number;
@@ -292,6 +306,7 @@ export interface ZClosureRecord {
   endpointUrl: string;
   receiptsCount: number;
   voidedCount: number;
+  voidedTotal?: number;
   totalGross: number;
   cashTotal: number;
   cardTotal: number;

@@ -41,6 +41,7 @@ import {
   getUnsentZClosures,
 } from '../services/zClosureRegisterService';
 import {
+  ClosureXmlSummary,
   EpsonFiscalSettings,
   EpsonHttpProtocol,
   EpsonWorkMode,
@@ -51,6 +52,7 @@ import {
 interface EpsonFiscalSettingsPanelProps {
   settings: EpsonFiscalSettings;
   storeSettings?: StoreSettings;
+  closureSummary?: ClosureXmlSummary;
   onChangeSettings: (next: EpsonFiscalSettings) => void;
   compact?: boolean;
 }
@@ -58,6 +60,7 @@ interface EpsonFiscalSettingsPanelProps {
 export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> = ({
   settings,
   storeSettings,
+  closureSummary,
   onChangeSettings,
   compact = false,
 }) => {
@@ -183,6 +186,13 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
         rtSettings: normalized,
         storeSettings,
         source: normalized.activeDriver === 'custom-q3x-rt' ? 'custom-q3x-rt' : 'epson-rt',
+        businessDay: closureSummary?.businessDay,
+        receiptsCount: closureSummary?.receiptsCount,
+        voidedCount: closureSummary?.voidedCount,
+        voidedTotal: closureSummary?.voidedTotal,
+        totalGross: closureSummary?.totalGross,
+        cashTotal: closureSummary?.cashTotal,
+        cardTotal: closureSummary?.cardTotal,
         emitSlipModalOnUnsent: true,
       });
       dispatch = outcome.dispatch;
@@ -1018,6 +1028,7 @@ interface ImpostazioniCassaModalProps {
   isOpen: boolean;
   settings: EpsonFiscalSettings;
   storeSettings?: StoreSettings;
+  closureSummary?: ClosureXmlSummary;
   onChangeSettings: (next: EpsonFiscalSettings) => void;
   onClose: () => void;
 }
@@ -1026,6 +1037,7 @@ export const ImpostazioniCassaModal: React.FC<ImpostazioniCassaModalProps> = ({
   isOpen,
   settings,
   storeSettings,
+  closureSummary,
   onChangeSettings,
   onClose,
 }) => {
@@ -1062,6 +1074,7 @@ export const ImpostazioniCassaModal: React.FC<ImpostazioniCassaModalProps> = ({
           <EpsonFiscalSettingsPanel
             settings={settings}
             storeSettings={storeSettings}
+            closureSummary={closureSummary}
             onChangeSettings={onChangeSettings}
             compact
           />
