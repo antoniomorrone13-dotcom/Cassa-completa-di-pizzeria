@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Copy,
   FileCode2,
+  FileText,
   Loader2,
   Printer,
   RotateCcw,
@@ -18,6 +19,8 @@ import {
 import {
   buildEpsonFiscalEndpoint,
   buildEpsonNonFiscalTestXml,
+  buildEpsonXReportXml,
+  buildEpsonZReportXml,
   DEFAULT_EPSON_FISCAL_SETTINGS,
   DEFAULT_EPSON_VENTILATION_DEPARTMENT,
   EpsonPrintDispatchResult,
@@ -51,6 +54,16 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
   const [showTestXml, setShowTestXml] = useState<boolean>(false);
   const [copiedXml, setCopiedXml] = useState<boolean>(false);
 
+  const [reportLoading, setReportLoading] = useState<'X' | 'Z' | null>(null);
+  const [reportResult, setReportResult] = useState<{
+    type: 'X' | 'Z';
+    dispatch: EpsonPrintDispatchResult;
+    timestamp: string;
+  } | null>(null);
+  const [showReportXml, setShowReportXml] = useState<boolean>(false);
+  const [copiedReportXml, setCopiedReportXml] = useState<boolean>(false);
+  const [isZConfirmOpen, setIsZConfirmOpen] = useState<boolean>(false);
+
   useEffect(() => {
     setDraft(settings);
   }, [settings]);
@@ -77,10 +90,16 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
     return () => window.clearTimeout(t);
   }, [copiedXml]);
 
+  useEffect(() => {
+    if (!copiedReportXml) return;
+    const t = window.setTimeout(() => setCopiedReportXml(false), 1800);
+    return () => window.clearTimeout(t);
+  }, [copiedReportXml]);
+
   const endpointPreview = buildEpsonFiscalEndpoint(draft);
 
   const handleRunNonFiscalTest = async () => {
-    if (isTesting) return;
+    if (isTesting || reportLoading !== null) return;
     const normalized = saveEpsonFiscalSettings(draft);
     onChangeSettings(normalized);
 
@@ -98,6 +117,39 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
     }
   };
 
+  const handleRunFiscalReport = async (reportType: 'X' | 'Z') => {
+    if (isTesting || reportLoading !== null) return;
+    const normalized = saveEpsonFiscalSettings(draft);
+    onChangeSettings(normalized);
+
+    setReportLoading(reportType);
+    setReportResult(null);
+    setShowReportXml(false);
+
+    const xml =
+      reportType === 'X'
+        ? buildEpsonXReportXml(normalized)
+        : buildEpsonZReportXml(normalized);
+    const dispatch = await sendEpsonFiscalXml(xml, normalized);
+
+    setReportLoading(null);
+    setReportResult({
+      type: reportType,
+      dispatch,
+      timestamp: new Date().toLocaleString('it-IT', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      }),
+    });
+    if (dispatch.simulated) {
+      setShowReportXml(true);
+    }
+  };
+
   const handleResetDefaults = () => {
     const reset = saveEpsonFiscalSettings({
       ...DEFAULT_EPSON_FISCAL_SETTINGS,
@@ -106,6 +158,7 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
     setDraft(reset);
     onChangeSettings(reset);
     setTestResult(null);
+    setReportResult(null);
     setSavedNotice(true);
   };
 
@@ -114,6 +167,16 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
     try {
       await navigator.clipboard.writeText(testResult.xmlSent);
       setCopiedXml(true);
+    } catch {
+      // Ignore clipboard errors in restricted frames
+    }
+  };
+
+  const handleCopyReportXml = async () => {
+    if (!reportResult?.dispatch.xmlSent) return;
+    try {
+      await navigator.clipboard.writeText(reportResult.dispatch.xmlSent);
+      setCopiedReportXml(true);
     } catch {
       // Ignore clipboard errors in restricted frames
     }
@@ -191,6 +254,7 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
                   onClick={() => {
                     commitDraft((prev) => ({ ...prev, workMode: opt.id }));
                     setTestResult(null);
+                    setReportResult(null);
                   }}
                   className={`min-h-[54px] px-3.5 py-2.5 rounded-lg text-left flex items-start gap-2.5 transition-all cursor-pointer ${
                     active
@@ -464,7 +528,261 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
             </div>
           )}
         </div>
+
+        {/* 5. Chiusure e Report Fiscali (Report X / Report Z) */}
+        <div className="pt-4 border-t border-stone-200 space-y-3">
+          <div>
+            <h3 className="text-xs font-extrabold text-stone-900 uppercase tracking-wider">
+              Chiusure e Report Fiscali
+            </h3>
+            <p className="text-[11px] text-stone-500 mt-0.5">
+              Lettura parziale di cassa o chiusura fiscale giornaliera sul Registratore
+              Telematico Epson
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              disabled={isTesting || reportLoading !== null}
+              onClick={() => void handleRunFiscalReport('X')}
+              className="min-h-[48px] px-3.5 py-2.5 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 disabled:opacity-60 text-stone-900 text-xs font-extrabold flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer"
+            >
+              {reportLoading === 'X' ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin text-orange-700 shrink-0" />
+                  <span>Invio Report X...</span>
+                </>
+              ) : (
+                <>
+                  <FileText className="w-4 h-4 text-orange-700 shrink-0" />
+                  <span>Lettura Giornaliera (Report X)</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={isTesting || reportLoading !== null}
+              onClick={() => setIsZConfirmOpen(true)}
+              className="min-h-[48px] px-3.5 py-2.5 rounded-xl bg-red-700 hover:bg-red-800 disabled:opacity-60 text-white text-xs font-extrabold flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer"
+            >
+              {reportLoading === 'Z' ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  <span>Invio Report Z...</span>
+                </>
+              ) : (
+                <>
+                  <Printer className="w-4 h-4 shrink-0" />
+                  <span>Chiusura Fiscale Giornaliera (Report Z)</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {reportResult && (
+            <div
+              role={reportResult.dispatch.ok ? 'status' : 'alert'}
+              className={`rounded-xl border p-3.5 space-y-3 ${
+                reportResult.dispatch.ok
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
+                  : 'border-red-300 bg-red-50 text-red-950'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                {reportResult.dispatch.ok ? (
+                  <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertTriangle className="w-5 h-5 text-red-700 shrink-0 mt-0.5" />
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-extrabold">
+                    {reportResult.dispatch.simulated
+                      ? reportResult.type === 'X'
+                        ? 'Anteprima Lettura Giornaliera — Report X (Simulazione Offline)'
+                        : 'Anteprima Chiusura Fiscale Giornaliera — Report Z (Simulazione Offline)'
+                      : reportResult.dispatch.ok
+                      ? reportResult.type === 'X'
+                        ? 'Lettura Giornaliera (Report X) completata'
+                        : 'Chiusura Fiscale Giornaliera (Report Z) completata e trasmessa'
+                      : reportResult.type === 'X'
+                      ? 'Errore Lettura Giornaliera (Report X)'
+                      : 'Errore Chiusura Fiscale Giornaliera (Report Z)'}
+                  </p>
+                  <p className="text-xs mt-0.5 break-words opacity-90">
+                    {reportResult.dispatch.message}
+                  </p>
+                  {reportResult.dispatch.errorCode && !reportResult.dispatch.ok && (
+                    <p className="text-[11px] font-mono-num font-bold mt-1">
+                      Codice: {reportResult.dispatch.errorCode}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Thermal Report Preview when in Simulation Mode */}
+              {reportResult.dispatch.simulated && (
+                <div className="rounded-xl border border-stone-300 bg-white p-4 font-mono-num text-[11px] text-stone-900 space-y-2 shadow-xs">
+                  <div className="text-center border-b border-dashed border-stone-400 pb-2">
+                    <p className="font-sans text-xs font-extrabold text-stone-900">
+                      {storeSettings?.storeName || 'Cassa + Pizzeria Morrone'}
+                    </p>
+                    <p className="font-bold text-stone-800 mt-0.5">
+                      {reportResult.type === 'X'
+                        ? 'LETTURA GIORNALIERA (REPORT X)'
+                        : 'CHIUSURA FISCALE GIORNALIERA (REPORT Z)'}
+                    </p>
+                    <p className="text-stone-500">
+                      Operatore: {draft.operator || '1'} · {reportResult.timestamp}
+                    </p>
+                  </div>
+                  <div className="space-y-1 text-stone-700">
+                    <div className="flex justify-between">
+                      <span>Modalità:</span>
+                      <span className="font-bold">SIMULAZIONE OFFLINE</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Reparto Ventilazione IVA:</span>
+                      <span className="font-bold">
+                        Rep. {draft.vatVentilationDepartment}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Azzeramento corrispettivi:</span>
+                      <span className="font-bold">
+                        {reportResult.type === 'X'
+                          ? 'NO (Solo lettura parziale)'
+                          : 'SÌ (Simulazione azzeramento + AdE)'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-black/10">
+                <button
+                  type="button"
+                  onClick={() => setShowReportXml((prev) => !prev)}
+                  className="h-9 px-2.5 rounded-lg bg-white/80 hover:bg-white border border-black/15 text-xs font-bold inline-flex items-center gap-1.5"
+                >
+                  <FileCode2 className="w-3.5 h-3.5" />
+                  <span>
+                    {showReportXml
+                      ? 'Nascondi XML Report'
+                      : `Visualizza XML Report ${reportResult.type}`}
+                  </span>
+                  {showReportXml ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )}
+                </button>
+
+                {showReportXml && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyReportXml()}
+                    className="h-9 px-2.5 rounded-lg bg-white/80 hover:bg-white border border-black/15 text-xs font-bold inline-flex items-center gap-1.5"
+                  >
+                    {copiedReportXml ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-700" />
+                        <span>XML Copiato</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copia XML</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+
+              {showReportXml && (
+                <div className="space-y-2">
+                  <pre className="p-3 rounded-lg bg-stone-900 text-stone-100 font-mono-num text-[11px] leading-relaxed overflow-x-auto max-h-56">
+                    {reportResult.dispatch.xmlSent}
+                  </pre>
+                  {reportResult.dispatch.rawResponse && (
+                    <div>
+                      <span className="block text-[11px] font-bold mb-1">
+                        Risposta HTTP Stampante:
+                      </span>
+                      <pre className="p-2.5 rounded-lg bg-stone-950 text-amber-200 font-mono-num text-[11px] leading-relaxed overflow-x-auto max-h-40">
+                        {reportResult.dispatch.rawResponse}
+                      </pre>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
+
+      {/* Confirmation Dialog for Report Z */}
+      {isZConfirmOpen && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-stone-950/65 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="epson-z-confirm-title"
+        >
+          <div className="w-full max-w-md bg-white rounded-2xl border border-stone-200 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-stone-200 bg-red-50 flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-red-100 text-red-700 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <h3
+                id="epson-z-confirm-title"
+                className="text-base font-extrabold text-red-950"
+              >
+                Chiusura Fiscale Giornaliera (Report Z)
+              </h3>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <p className="text-sm font-semibold text-stone-800 leading-relaxed">
+                Attenzione: questa operazione azzera i corrispettivi giornalieri ed
+                effettua la trasmissione telematica all&apos;Agenzia delle Entrate.
+                Procedere?
+              </p>
+
+              <div className="rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-xs text-stone-600">
+                Modalità attiva:{' '}
+                <strong className="text-stone-900">
+                  {draft.workMode === 'simulation'
+                    ? 'Simulazione (Test Offline — nessun invio reale)'
+                    : `Stampa Reale (${draft.protocol}://${draft.ipAddress})`}
+                </strong>
+              </div>
+            </div>
+
+            <div className="px-5 py-4 border-t border-stone-200 bg-stone-50 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setIsZConfirmOpen(false)}
+                className="h-11 px-4 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 text-xs sm:text-sm font-bold text-stone-800 cursor-pointer"
+              >
+                Annulla
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsZConfirmOpen(false);
+                  void handleRunFiscalReport('Z');
+                }}
+                className="h-11 px-5 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Conferma e Procedi</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -353,6 +353,34 @@ export function buildEpsonNonFiscalTestXml(
 </s:Envelope>`;
 }
 
+export function buildEpsonXReportXml(settings: EpsonFiscalSettings): string {
+  const op = escapeXmlAttr(
+    sanitizeEpsonXmlDescription(settings.operator || '1', 8)
+  );
+  return `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://xmlsoap.org">
+  <s:Body>
+    <printerFiscalReport>
+      <printXReport operator="${op}" />
+    </printerFiscalReport>
+  </s:Body>
+</s:Envelope>`;
+}
+
+export function buildEpsonZReportXml(settings: EpsonFiscalSettings): string {
+  const op = escapeXmlAttr(
+    sanitizeEpsonXmlDescription(settings.operator || '1', 8)
+  );
+  return `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://xmlsoap.org">
+  <s:Body>
+    <printerFiscalReport>
+      <printZReport operator="${op}" />
+    </printerFiscalReport>
+  </s:Body>
+</s:Envelope>`;
+}
+
 export interface EpsonPrintDispatchResult {
   ok: boolean;
   simulated: boolean;
