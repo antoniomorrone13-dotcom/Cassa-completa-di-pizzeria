@@ -12,10 +12,20 @@ import {
   Printer,
   RotateCcw,
   Settings2,
+  Smartphone,
   Wifi,
   WifiOff,
   X,
 } from 'lucide-react';
+import {
+  CustomQ3xDispatchResult,
+  DEFAULT_CUSTOM_Q3X_SETTINGS,
+  buildCustomQ3xEndpoint,
+  buildCustomQ3xPrinterStatusXml,
+  buildCustomQ3xZReportXml,
+  isCapacitorNativeRuntime,
+  sendCustomQ3xXml,
+} from '../services/customQ3xRtService';
 import {
   buildEpsonFiscalEndpoint,
   buildEpsonNonFiscalTestXml,
@@ -31,6 +41,7 @@ import {
   EpsonFiscalSettings,
   EpsonHttpProtocol,
   EpsonWorkMode,
+  RtDriverBrand,
   StoreSettings,
 } from '../types/pos';
 
@@ -50,19 +61,21 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
   const [draft, setDraft] = useState<EpsonFiscalSettings>(settings);
   const [savedNotice, setSavedNotice] = useState<boolean>(false);
   const [isTesting, setIsTesting] = useState<boolean>(false);
-  const [testResult, setTestResult] = useState<EpsonPrintDispatchResult | null>(null);
+  const [testResult, setTestResult] = useState<
+    EpsonPrintDispatchResult | CustomQ3xDispatchResult | null
+  >(null);
   const [showTestXml, setShowTestXml] = useState<boolean>(false);
   const [copiedXml, setCopiedXml] = useState<boolean>(false);
 
   const [reportLoading, setReportLoading] = useState<'X' | 'Z' | null>(null);
   const [reportResult, setReportResult] = useState<{
     type: 'X' | 'Z';
-    dispatch: EpsonPrintDispatchResult;
+    dispatch: EpsonPrintDispatchResult | CustomQ3xDispatchResult;
     timestamp: string;
   } | null>(null);
   const [showReportXml, setShowReportXml] = useState<boolean>(false);
   const [copiedReportXml, setCopiedReportXml] = useState<boolean>(false);
-  const [isZConfirmOpen, setIsZConfirmOpen] = useState<boolean>(false);
+  const [zConfirmStep, setZConfirmStep] = useState<0 | 1 | 2>(0);
 
   useEffect(() => {
     setDraft(settings);
@@ -96,9 +109,27 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
     return () => window.clearTimeout(t);
   }, [copiedReportXml]);
 
-  const endpointPreview = buildEpsonFiscalEndpoint(draft);
+  const isCustomDriver = draft.activeDriver === 'custom-q3x-rt';
+  const activeWorkMode = isCustomDriver ? draft.customQ3x.workMode : draft.workMode;
+  const endpointPreview = isCustomDriver
+    ? buildCustomQ3xEndpoint(draft.customQ3x.ipAddress)
+    : buildEpsonFiscalEndpoint(draft);
+  const capacitorDetected = isCapacitorNativeRuntime();
 
-  const handleRunNonFiscalTest = async () => {
+  const handleSelectWorkMode = (mode: EpsonWorkMode) => {
+    commitDraft((prev) => ({
+      ...prev,
+      workMode: mode,
+      customQ3x: {
+        ...prev.customQ3x,
+        workMode: mode,
+      },
+    }));
+    setTestResult(null);
+    setReportResult(null);
+  };
+
+  const handleTestRtConnection = async () => {
     if (isTesting || reportLoading !== null) return;
     const normalized = saveEpsonFiscalSettings(draft);
     onChangeSettings(normalized);
@@ -107,9 +138,17 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
     setTestResult(null);
     setShowTestXml(false);
 
+    if (normalized.activeDriver === 'custom-q3x-rt') {
+      const statusXml = buildCustomQ3xPrinterStatusXml();
+      const result = await sendCustomQ3xXml(statusXml, normalized.customQ3x);
+      setIsTesting(false);
+      setTestResult(result);
+      if (result.simulated) setShowTestXml(true);
+      return;
+    }
+
     const xml = buildEpsonNonFiscalTestXml(normalized, storeSettings);
     const result = await sendEpsonFiscalXml(xml, normalized);
-
     setIsTesting(false);
     setTestResult(result);
     if (result.simulated) {
@@ -126,11 +165,17 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
     setReportResult(null);
     setShowReportXml(false);
 
-    const xml =
-      reportType === 'X'
-        ? buildEpsonXReportXml(normalized)
-        : buildEpsonZReportXml(normalized);
-    const dispatch = await sendEpsonFiscalXml(xml, normalized);
+    let dispatch: EpsonPrintDispatchResult | CustomQ3xDispatchResult;
+    if (normalized.activeDriver === 'custom-q3x-rt') {
+      const xml = buildCustomQ3xZReportXml();
+      dispatch = await sendCustomQ3xXml(xml, normalized.customQ3x);
+    } else {
+      const xml =
+        reportType === 'X'
+          ? buildEpsonXReportXml(normalized)
+          : buildEpsonZReportXml(normalized);
+      dispatch = await sendEpsonFiscalXml(xml, normalized);
+    }
 
     setReportLoading(null);
     setReportResult({
@@ -154,6 +199,7 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
     const reset = saveEpsonFiscalSettings({
       ...DEFAULT_EPSON_FISCAL_SETTINGS,
       vatVentilationDepartment: DEFAULT_EPSON_VENTILATION_DEPARTMENT,
+      customQ3x: { ...DEFAULT_CUSTOM_Q3X_SETTINGS },
     });
     setDraft(reset);
     onChangeSettings(reset);
@@ -195,10 +241,12 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
           </div>
           <div className="min-w-0">
             <h2 className="text-base font-extrabold text-stone-900 truncate">
-              Impostazioni Cassa
+              Impostazioni Cassa &amp; Registratore Telematico
             </h2>
             <p className="text-xs text-stone-500 truncate">
-              Registratore Telematico Epson (ePOS-Print / Fiscal XML)
+              {isCustomDriver
+                ? 'Custom Q3X-F RT (LAN XML Web Services · Android POS Touch)'
+                : 'Epson RT (ePOS-Print / Fiscal XML)'}
             </p>
           </div>
         </div>
@@ -213,7 +261,7 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
           <button
             type="button"
             onClick={handleResetDefaults}
-            title="Ripristina valori predefiniti Epson"
+            title="Ripristina valori predefiniti"
             className="h-9 px-2.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-100 text-xs font-semibold text-stone-700 inline-flex items-center gap-1.5"
           >
             <RotateCcw className="w-3.5 h-3.5" />
@@ -223,6 +271,58 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
       </div>
 
       <div className={`${compact ? 'p-4' : 'p-5'} space-y-5`}>
+        {/* 0. Driver Registratore Telematico */}
+        <div>
+          <span className="block text-xs font-bold text-stone-700 mb-2">
+            Modello Registratore Telematico (RT)
+          </span>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-1 bg-stone-100 rounded-xl border border-stone-200">
+            {(
+              [
+                {
+                  id: 'custom-q3x-rt' as RtDriverBrand,
+                  title: 'Custom Q3X-F RT (LAN)',
+                  subtitle: 'XML diretto su /xml/printer.htm + Lotteria + Reparti 4/10/22%',
+                },
+                {
+                  id: 'epson-rt' as RtDriverBrand,
+                  title: 'Epson RT (ePOS-Print)',
+                  subtitle: 'SOAP XML su /cgi-bin/fpmate.cgi (Ventilazione IVA)',
+                },
+              ] as const
+            ).map((drv) => {
+              const active = draft.activeDriver === drv.id;
+              return (
+                <button
+                  key={drv.id}
+                  type="button"
+                  onClick={() => {
+                    commitDraft((prev) => ({ ...prev, activeDriver: drv.id }));
+                    setTestResult(null);
+                    setReportResult(null);
+                  }}
+                  className={`min-h-[54px] px-3.5 py-2.5 rounded-lg text-left transition-all cursor-pointer ${
+                    active
+                      ? 'bg-orange-700 text-white shadow-xs'
+                      : 'text-stone-700 hover:bg-white/70'
+                  }`}
+                >
+                  <span className="block text-xs font-extrabold leading-tight">
+                    {drv.title}
+                  </span>
+                  <span
+                    className={`block text-[11px] mt-0.5 leading-snug ${
+                      active ? 'text-orange-100' : 'text-stone-500'
+                    }`}
+                  >
+                    {drv.subtitle}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* 1. Modalità di lavoro */}
         <div>
           <span className="block text-xs font-bold text-stone-700 mb-2">
@@ -239,23 +339,21 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
                 },
                 {
                   id: 'real' as EpsonWorkMode,
-                  title: 'Stampa Reale (Rete)',
-                  subtitle: 'Invio diretto HTTP/HTTPS al registratore Epson',
+                  title: 'Stampa Reale (Rete LAN)',
+                  subtitle: isCustomDriver
+                    ? 'HTTP POST diretto verso Custom Q3X-F RT'
+                    : 'Invio diretto HTTP/HTTPS al registratore Epson',
                   Icon: Wifi,
                 },
               ] as const
             ).map((opt) => {
-              const active = draft.workMode === opt.id;
+              const active = activeWorkMode === opt.id;
               const Icon = opt.Icon;
               return (
                 <button
                   key={opt.id}
                   type="button"
-                  onClick={() => {
-                    commitDraft((prev) => ({ ...prev, workMode: opt.id }));
-                    setTestResult(null);
-                    setReportResult(null);
-                  }}
+                  onClick={() => handleSelectWorkMode(opt.id)}
                   className={`min-h-[54px] px-3.5 py-2.5 rounded-lg text-left flex items-start gap-2.5 transition-all cursor-pointer ${
                     active
                       ? opt.id === 'real'
@@ -287,149 +385,301 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
           </div>
         </div>
 
-        {/* 2. Rete Epson: IP, Protocollo, Operatore */}
-        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-          <div className="sm:col-span-6">
-            <label
-              htmlFor="epson-ip-input"
-              className="block text-xs font-semibold text-stone-700 mb-1.5"
-            >
-              Indirizzo IP Stampante
-            </label>
-            <input
-              id="epson-ip-input"
-              type="text"
-              value={draft.ipAddress}
-              onChange={(e) =>
-                setDraft((prev) => ({ ...prev, ipAddress: e.target.value }))
-              }
-              onBlur={() => commitDraft((prev) => prev)}
-              placeholder="192.168.16.103"
-              className="w-full h-11 px-3.5 rounded-xl border border-stone-300 bg-white font-mono-num text-sm font-bold text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
-            />
-          </div>
+        {/* 2. Configurazione Rete & Reparti */}
+        {isCustomDriver ? (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+              <div className="sm:col-span-8">
+                <label
+                  htmlFor="custom-rt-ip-input"
+                  className="block text-xs font-semibold text-stone-700 mb-1.5"
+                >
+                  Indirizzo IP Custom Q3X-F RT (LAN)
+                </label>
+                <input
+                  id="custom-rt-ip-input"
+                  type="text"
+                  value={draft.customQ3x.ipAddress}
+                  onChange={(e) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      customQ3x: { ...prev.customQ3x, ipAddress: e.target.value },
+                    }))
+                  }
+                  onBlur={() => commitDraft((prev) => prev)}
+                  placeholder="192.168.1.100"
+                  className="w-full h-11 px-3.5 rounded-xl border border-stone-300 bg-white font-mono-num text-sm font-bold text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
+                />
+              </div>
 
-          <div className="sm:col-span-3">
-            <span className="block text-xs font-semibold text-stone-700 mb-1.5">
-              Protocollo
-            </span>
-            <div className="grid grid-cols-2 gap-1 p-1 h-11 bg-stone-100 rounded-xl border border-stone-200">
-              {(['http', 'https'] as EpsonHttpProtocol[]).map((proto) => {
-                const active = draft.protocol === proto;
-                return (
-                  <button
-                    key={proto}
-                    type="button"
-                    onClick={() =>
-                      commitDraft((prev) => ({ ...prev, protocol: proto }))
-                    }
-                    className={`rounded-lg font-mono-num text-xs font-extrabold uppercase transition-all cursor-pointer ${
-                      active
-                        ? 'bg-white text-stone-900 shadow-xs border border-stone-200'
-                        : 'text-stone-600 hover:text-stone-900'
-                    }`}
-                  >
-                    {proto}
-                  </button>
-                );
-              })}
+              <div className="sm:col-span-4">
+                <label
+                  htmlFor="custom-rt-operator-input"
+                  className="block text-xs font-semibold text-stone-700 mb-1.5"
+                >
+                  Operatore RT
+                </label>
+                <input
+                  id="custom-rt-operator-input"
+                  type="text"
+                  inputMode="numeric"
+                  value={draft.customQ3x.operator}
+                  onChange={(e) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      customQ3x: { ...prev.customQ3x, operator: e.target.value },
+                    }))
+                  }
+                  onBlur={() => commitDraft((prev) => prev)}
+                  placeholder="1"
+                  className="w-full h-11 px-3.5 rounded-xl border border-stone-300 bg-white font-mono-num text-sm font-bold text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
+                />
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 flex flex-col gap-1">
+              <span className="text-[11px] font-semibold text-stone-500">
+                Endpoint Custom Q3X-F XML Web Services (client-side puro, zero server Node.js)
+              </span>
+              <code className="font-mono-num text-xs font-bold text-stone-800 break-all">
+                {endpointPreview}
+              </code>
+            </div>
+
+            {/* Mappatura Reparti IVA Custom Q3X-F */}
+            <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-3.5 space-y-2">
+              <span className="block text-xs font-extrabold text-stone-900">
+                Mappatura Reparti Fiscali Custom Q3X-F
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs font-mono-num">
+                <div className="rounded-lg border border-stone-200 bg-white px-3 py-2">
+                  <span className="block font-extrabold text-stone-900">Reparto 1</span>
+                  <span className="font-sans text-[11px] text-stone-600">
+                    IVA 4% — Pane / Forno base
+                  </span>
+                </div>
+                <div className="rounded-lg border border-stone-200 bg-white px-3 py-2">
+                  <span className="block font-extrabold text-stone-900">Reparto 2</span>
+                  <span className="font-sans text-[11px] text-stone-600">
+                    IVA 10% — Pizza / Rosticceria
+                  </span>
+                </div>
+                <div className="rounded-lg border border-stone-200 bg-white px-3 py-2">
+                  <span className="block font-extrabold text-stone-900">Reparto 3</span>
+                  <span className="font-sans text-[11px] text-stone-600">
+                    IVA 22% — Bevande / Alcolici
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Capacitor / Android POS + Non-Fiscal Invoice Slip options */}
+            <div className="space-y-2">
+              <label className="flex items-start gap-2.5 p-3 rounded-xl border border-stone-200 bg-stone-50/60 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.customQ3x.useCapacitorHttpFallback}
+                  onChange={(e) =>
+                    commitDraft((prev) => ({
+                      ...prev,
+                      customQ3x: {
+                        ...prev.customQ3x,
+                        useCapacitorHttpFallback: e.target.checked,
+                      },
+                    }))
+                  }
+                  className="mt-0.5 w-4 h-4 accent-orange-700 rounded"
+                />
+                <div className="text-xs">
+                  <span className="font-bold text-stone-900 flex items-center gap-1.5">
+                    <Smartphone className="w-3.5 h-3.5 text-orange-700" />
+                    <span>
+                      Fallback nativo CapacitorHttp (Android APK · bypass CORS / Mixed Content)
+                    </span>
+                  </span>
+                  <span className="block text-[11px] text-stone-500 mt-0.5">
+                    Stato ambiente:{' '}
+                    <strong className="text-stone-700">
+                      {capacitorDetected
+                        ? 'Runtime nativo Capacitor rilevato'
+                        : 'Browser web standard (CORS soggetto a policy HTTPS -> HTTP)'}
+                    </strong>
+                  </span>
+                </div>
+              </label>
+
+              <label className="flex items-start gap-2.5 p-3 rounded-xl border border-stone-200 bg-stone-50/60 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.customQ3x.printNonFiscalOnInvoice}
+                  onChange={(e) =>
+                    commitDraft((prev) => ({
+                      ...prev,
+                      customQ3x: {
+                        ...prev.customQ3x,
+                        printNonFiscalOnInvoice: e.target.checked,
+                      },
+                    }))
+                  }
+                  className="mt-0.5 w-4 h-4 accent-orange-700 rounded"
+                />
+                <div className="text-xs">
+                  <span className="font-bold text-stone-900">
+                    Stampa promemoria non fiscale (&lt;printerNonFiscal&gt;) quando si emette Fattura
+                  </span>
+                  <span className="block text-[11px] text-stone-500 mt-0.5">
+                    Le fatture elettroniche non inviano mai &lt;printerFiscalReceipt&gt; per evitare doppia tassazione IVA.
+                  </span>
+                </div>
+              </label>
             </div>
           </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+              <div className="sm:col-span-6">
+                <label
+                  htmlFor="epson-ip-input"
+                  className="block text-xs font-semibold text-stone-700 mb-1.5"
+                >
+                  Indirizzo IP Stampante Epson
+                </label>
+                <input
+                  id="epson-ip-input"
+                  type="text"
+                  value={draft.ipAddress}
+                  onChange={(e) =>
+                    setDraft((prev) => ({ ...prev, ipAddress: e.target.value }))
+                  }
+                  onBlur={() => commitDraft((prev) => prev)}
+                  placeholder="192.168.16.103"
+                  className="w-full h-11 px-3.5 rounded-xl border border-stone-300 bg-white font-mono-num text-sm font-bold text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
+                />
+              </div>
 
-          <div className="sm:col-span-3">
-            <label
-              htmlFor="epson-operator-input"
-              className="block text-xs font-semibold text-stone-700 mb-1.5"
-            >
-              Operatore
-            </label>
-            <input
-              id="epson-operator-input"
-              type="text"
-              inputMode="numeric"
-              value={draft.operator}
-              onChange={(e) =>
-                setDraft((prev) => ({ ...prev, operator: e.target.value }))
-              }
-              onBlur={() => commitDraft((prev) => prev)}
-              placeholder="1"
-              className="w-full h-11 px-3.5 rounded-xl border border-stone-300 bg-white font-mono-num text-sm font-bold text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
-            />
+              <div className="sm:col-span-3">
+                <span className="block text-xs font-semibold text-stone-700 mb-1.5">
+                  Protocollo
+                </span>
+                <div className="grid grid-cols-2 gap-1 p-1 h-11 bg-stone-100 rounded-xl border border-stone-200">
+                  {(['http', 'https'] as EpsonHttpProtocol[]).map((proto) => {
+                    const active = draft.protocol === proto;
+                    return (
+                      <button
+                        key={proto}
+                        type="button"
+                        onClick={() =>
+                          commitDraft((prev) => ({ ...prev, protocol: proto }))
+                        }
+                        className={`rounded-lg font-mono-num text-xs font-extrabold uppercase transition-all cursor-pointer ${
+                          active
+                            ? 'bg-white text-stone-900 shadow-xs border border-stone-200'
+                            : 'text-stone-600 hover:text-stone-900'
+                        }`}
+                      >
+                        {proto}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="sm:col-span-3">
+                <label
+                  htmlFor="epson-operator-input"
+                  className="block text-xs font-semibold text-stone-700 mb-1.5"
+                >
+                  Operatore
+                </label>
+                <input
+                  id="epson-operator-input"
+                  type="text"
+                  inputMode="numeric"
+                  value={draft.operator}
+                  onChange={(e) =>
+                    setDraft((prev) => ({ ...prev, operator: e.target.value }))
+                  }
+                  onBlur={() => commitDraft((prev) => prev)}
+                  placeholder="1"
+                  className="w-full h-11 px-3.5 rounded-xl border border-stone-300 bg-white font-mono-num text-sm font-bold text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
+                />
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 flex flex-col gap-1">
+              <span className="text-[11px] font-semibold text-stone-500">
+                Endpoint Epson ePOS-Print / Fiscal XML
+              </span>
+              <code className="font-mono-num text-xs font-bold text-stone-800 break-all">
+                {endpointPreview}
+              </code>
+            </div>
+
+            <div className="rounded-xl border border-stone-200 bg-stone-50/70 px-4 py-3 flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <label
+                  htmlFor="epson-vat-ventilation-dept-input"
+                  className="block text-xs font-extrabold text-stone-900"
+                >
+                  Reparto Ventilazione IVA
+                </label>
+                <p className="text-[11px] text-stone-500 mt-0.5 leading-snug">
+                  Reparto fisso inviato su ogni tag{' '}
+                  <code className="font-mono-num">&lt;printRecItem&gt;</code> senza
+                  distinguere tra 22%, 10% o 4%.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-xs font-semibold text-stone-600">Reparto</span>
+                <input
+                  id="epson-vat-ventilation-dept-input"
+                  type="number"
+                  min={1}
+                  max={99}
+                  value={draft.vatVentilationDepartment}
+                  onChange={(e) => {
+                    const val = parseInt(e.target.value, 10);
+                    if (Number.isInteger(val) && val >= 1 && val <= 99) {
+                      commitDraft((prev) => ({
+                        ...prev,
+                        vatVentilationDepartment: val,
+                      }));
+                    } else {
+                      setDraft((prev) => ({
+                        ...prev,
+                        vatVentilationDepartment: Number.isNaN(val) ? 1 : val,
+                      }));
+                    }
+                  }}
+                  onBlur={() => commitDraft((prev) => prev)}
+                  className="w-20 h-11 px-2.5 text-center rounded-xl border border-stone-300 bg-white font-mono-num text-sm font-extrabold text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
+                />
+              </div>
+            </div>
           </div>
-        </div>
+        )}
 
-        {/* Live computed endpoint preview */}
-        <div className="rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 flex flex-col gap-1">
-          <span className="text-[11px] font-semibold text-stone-500">
-            Endpoint Epson ePOS-Print / Fiscal XML
-          </span>
-          <code className="font-mono-num text-xs font-bold text-stone-800 break-all">
-            {endpointPreview}
-          </code>
-        </div>
-
-        {/* 3. Reparto Ventilazione IVA */}
-        <div className="rounded-xl border border-stone-200 bg-stone-50/70 px-4 py-3 flex items-center justify-between gap-4">
-          <div className="min-w-0">
-            <label
-              htmlFor="epson-vat-ventilation-dept-input"
-              className="block text-xs font-extrabold text-stone-900"
-            >
-              Reparto Ventilazione IVA
-            </label>
-            <p className="text-[11px] text-stone-500 mt-0.5 leading-snug">
-              Reparto fisso inviato su ogni tag{' '}
-              <code className="font-mono-num">&lt;printRecItem&gt;</code>,{' '}
-              <code className="font-mono-num">&lt;printRecItemAdjustment&gt;</code> e{' '}
-              <code className="font-mono-num">&lt;printRecRefund&gt;</code> senza
-              distinguere tra 22%, 10% o 4%.
-            </p>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="text-xs font-semibold text-stone-600">Reparto</span>
-            <input
-              id="epson-vat-ventilation-dept-input"
-              type="number"
-              min={1}
-              max={99}
-              value={draft.vatVentilationDepartment}
-              onChange={(e) => {
-                const val = parseInt(e.target.value, 10);
-                if (Number.isInteger(val) && val >= 1 && val <= 99) {
-                  commitDraft((prev) => ({
-                    ...prev,
-                    vatVentilationDepartment: val,
-                  }));
-                } else {
-                  setDraft((prev) => ({
-                    ...prev,
-                    vatVentilationDepartment: Number.isNaN(val) ? 1 : val,
-                  }));
-                }
-              }}
-              onBlur={() => commitDraft((prev) => prev)}
-              className="w-20 h-11 px-2.5 text-center rounded-xl border border-stone-300 bg-white font-mono-num text-sm font-extrabold text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
-            />
-          </div>
-        </div>
-
-        {/* 4. Test Connessione / Stampa Non Fiscale */}
+        {/* 4. Test Connessione RT */}
         <div className="pt-1 space-y-3">
           <button
             type="button"
             disabled={isTesting}
-            onClick={() => void handleRunNonFiscalTest()}
+            onClick={() => void handleTestRtConnection()}
             className="w-full h-12 px-4 rounded-xl bg-stone-900 hover:bg-stone-800 disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer"
           >
             {isTesting ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Invio Test Non Fiscale in corso...</span>
+                <span>Test Connessione RT in corso...</span>
               </>
             ) : (
               <>
                 <Printer className="w-4 h-4 text-orange-400" />
-                <span>Test Connessione / Stampa Non Fiscale</span>
+                <span>
+                  {isCustomDriver
+                    ? 'Test Connessione RT (<printerStatus />)'
+                    : 'Test Connessione / Stampa Non Fiscale'}
+                </span>
               </>
             )}
           </button>
@@ -452,10 +702,10 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
                 <div className="min-w-0 flex-1">
                   <p className="text-xs font-extrabold">
                     {testResult.simulated
-                      ? 'Anteprima Test Non Fiscale (Modalità Simulazione)'
+                      ? `Simulazione Offline (${isCustomDriver ? 'Custom Q3X-F RT' : 'Epson RT'})`
                       : testResult.ok
-                      ? 'Connessione OK — Stampa Non Fiscale completata'
-                      : 'Errore Comunicazione Stampante Epson'}
+                      ? 'Stampante RT Raggiungibile — Test OK'
+                      : 'Stampante Non Raggiungibile / Errore Connessione'}
                   </p>
                   <p className="text-xs mt-0.5 break-words opacity-90">
                     {testResult.message}
@@ -476,9 +726,7 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
                 >
                   <FileCode2 className="w-3.5 h-3.5" />
                   <span>
-                    {showTestXml
-                      ? 'Nascondi XML Non Fiscale'
-                      : 'Visualizza XML Non Fiscale'}
+                    {showTestXml ? 'Nascondi XML Test' : 'Visualizza XML Test'}
                   </span>
                   {showTestXml ? (
                     <ChevronUp className="w-3.5 h-3.5" />
@@ -529,53 +777,60 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
           )}
         </div>
 
-        {/* 5. Chiusure e Report Fiscali (Report X / Report Z) */}
+        {/* 5. Chiusure e Report Fiscali */}
         <div className="pt-4 border-t border-stone-200 space-y-3">
           <div>
             <h3 className="text-xs font-extrabold text-stone-900 uppercase tracking-wider">
-              Chiusure e Report Fiscali
+              Chiusure e Report Fiscali RT
             </h3>
             <p className="text-[11px] text-stone-500 mt-0.5">
-              Lettura parziale di cassa o chiusura fiscale giornaliera sul Registratore
-              Telematico Epson
+              {isCustomDriver
+                ? 'Chiusura fiscale giornaliera con invio telematico corrispettivi (Azzeramento Z)'
+                : 'Lettura parziale (Report X) o chiusura fiscale giornaliera (Report Z)'}
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              disabled={isTesting || reportLoading !== null}
-              onClick={() => void handleRunFiscalReport('X')}
-              className="min-h-[48px] px-3.5 py-2.5 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 disabled:opacity-60 text-stone-900 text-xs font-extrabold flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer"
-            >
-              {reportLoading === 'X' ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin text-orange-700 shrink-0" />
-                  <span>Invio Report X...</span>
-                </>
-              ) : (
-                <>
-                  <FileText className="w-4 h-4 text-orange-700 shrink-0" />
-                  <span>Lettura Giornaliera (Report X)</span>
-                </>
-              )}
-            </button>
+          <div
+            className={`grid grid-cols-1 ${
+              isCustomDriver ? 'sm:grid-cols-1' : 'sm:grid-cols-2'
+            } gap-2.5`}
+          >
+            {!isCustomDriver && (
+              <button
+                type="button"
+                disabled={isTesting || reportLoading !== null}
+                onClick={() => void handleRunFiscalReport('X')}
+                className="min-h-[48px] px-3.5 py-2.5 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 disabled:opacity-60 text-stone-900 text-xs font-extrabold flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer"
+              >
+                {reportLoading === 'X' ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin text-orange-700 shrink-0" />
+                    <span>Invio Report X...</span>
+                  </>
+                ) : (
+                  <>
+                    <FileText className="w-4 h-4 text-orange-700 shrink-0" />
+                    <span>Lettura Giornaliera (Report X)</span>
+                  </>
+                )}
+              </button>
+            )}
 
             <button
               type="button"
               disabled={isTesting || reportLoading !== null}
-              onClick={() => setIsZConfirmOpen(true)}
+              onClick={() => setZConfirmStep(1)}
               className="min-h-[48px] px-3.5 py-2.5 rounded-xl bg-red-700 hover:bg-red-800 disabled:opacity-60 text-white text-xs font-extrabold flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer"
             >
               {reportLoading === 'Z' ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                  <span>Invio Report Z...</span>
+                  <span>Invio Chiusura Fiscale Z...</span>
                 </>
               ) : (
                 <>
                   <Printer className="w-4 h-4 shrink-0" />
-                  <span>Chiusura Fiscale Giornaliera (Report Z)</span>
+                  <span>Chiusura Fiscale RT (Azzeramento Z)</span>
                 </>
               )}
             </button>
@@ -599,66 +854,16 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
                 <div className="min-w-0 flex-1">
                   <p className="text-xs font-extrabold">
                     {reportResult.dispatch.simulated
-                      ? reportResult.type === 'X'
-                        ? 'Anteprima Lettura Giornaliera — Report X (Simulazione Offline)'
-                        : 'Anteprima Chiusura Fiscale Giornaliera — Report Z (Simulazione Offline)'
+                      ? `Anteprima Report ${reportResult.type} (Simulazione Offline)`
                       : reportResult.dispatch.ok
-                      ? reportResult.type === 'X'
-                        ? 'Lettura Giornaliera (Report X) completata'
-                        : 'Chiusura Fiscale Giornaliera (Report Z) completata e trasmessa'
-                      : reportResult.type === 'X'
-                      ? 'Errore Lettura Giornaliera (Report X)'
-                      : 'Errore Chiusura Fiscale Giornaliera (Report Z)'}
+                      ? `Report ${reportResult.type} completato e trasmesso`
+                      : `Errore invio Report ${reportResult.type}`}
                   </p>
                   <p className="text-xs mt-0.5 break-words opacity-90">
                     {reportResult.dispatch.message}
                   </p>
-                  {reportResult.dispatch.errorCode && !reportResult.dispatch.ok && (
-                    <p className="text-[11px] font-mono-num font-bold mt-1">
-                      Codice: {reportResult.dispatch.errorCode}
-                    </p>
-                  )}
                 </div>
               </div>
-
-              {/* Thermal Report Preview when in Simulation Mode */}
-              {reportResult.dispatch.simulated && (
-                <div className="rounded-xl border border-stone-300 bg-white p-4 font-mono-num text-[11px] text-stone-900 space-y-2 shadow-xs">
-                  <div className="text-center border-b border-dashed border-stone-400 pb-2">
-                    <p className="font-sans text-xs font-extrabold text-stone-900">
-                      {storeSettings?.storeName || 'Cassa + Pizzeria Morrone'}
-                    </p>
-                    <p className="font-bold text-stone-800 mt-0.5">
-                      {reportResult.type === 'X'
-                        ? 'LETTURA GIORNALIERA (REPORT X)'
-                        : 'CHIUSURA FISCALE GIORNALIERA (REPORT Z)'}
-                    </p>
-                    <p className="text-stone-500">
-                      Operatore: {draft.operator || '1'} · {reportResult.timestamp}
-                    </p>
-                  </div>
-                  <div className="space-y-1 text-stone-700">
-                    <div className="flex justify-between">
-                      <span>Modalità:</span>
-                      <span className="font-bold">SIMULAZIONE OFFLINE</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>Reparto Ventilazione IVA:</span>
-                      <span className="font-bold">
-                        Rep. {draft.vatVentilationDepartment}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>Azzeramento corrispettivi:</span>
-                      <span className="font-bold">
-                        {reportResult.type === 'X'
-                          ? 'NO (Solo lettura parziale)'
-                          : 'SÌ (Simulazione azzeramento + AdE)'}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              )}
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-black/10">
                 <button
@@ -701,34 +906,22 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
               </div>
 
               {showReportXml && (
-                <div className="space-y-2">
-                  <pre className="p-3 rounded-lg bg-stone-900 text-stone-100 font-mono-num text-[11px] leading-relaxed overflow-x-auto max-h-56">
-                    {reportResult.dispatch.xmlSent}
-                  </pre>
-                  {reportResult.dispatch.rawResponse && (
-                    <div>
-                      <span className="block text-[11px] font-bold mb-1">
-                        Risposta HTTP Stampante:
-                      </span>
-                      <pre className="p-2.5 rounded-lg bg-stone-950 text-amber-200 font-mono-num text-[11px] leading-relaxed overflow-x-auto max-h-40">
-                        {reportResult.dispatch.rawResponse}
-                      </pre>
-                    </div>
-                  )}
-                </div>
+                <pre className="p-3 rounded-lg bg-stone-900 text-stone-100 font-mono-num text-[11px] leading-relaxed overflow-x-auto max-h-56">
+                  {reportResult.dispatch.xmlSent}
+                </pre>
               )}
             </div>
           )}
         </div>
       </div>
 
-      {/* Confirmation Dialog for Report Z */}
-      {isZConfirmOpen && (
+      {/* Double Confirmation Dialog for Z-Closure */}
+      {zConfirmStep > 0 && (
         <div
           className="fixed inset-0 z-[60] flex items-center justify-center bg-stone-950/65 backdrop-blur-xs p-4"
           role="dialog"
           aria-modal="true"
-          aria-labelledby="epson-z-confirm-title"
+          aria-labelledby="rt-z-confirm-title"
         >
           <div className="w-full max-w-md bg-white rounded-2xl border border-stone-200 shadow-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-stone-200 bg-red-50 flex items-center gap-3">
@@ -736,26 +929,28 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
                 <AlertTriangle className="w-5 h-5" />
               </div>
               <h3
-                id="epson-z-confirm-title"
+                id="rt-z-confirm-title"
                 className="text-base font-extrabold text-red-950"
               >
-                Chiusura Fiscale Giornaliera (Report Z)
+                {zConfirmStep === 1
+                  ? 'Chiusura Fiscale RT — Conferma 1/2'
+                  : 'Conferma Definitiva Azzeramento Z (2/2)'}
               </h3>
             </div>
 
             <div className="p-5 space-y-4">
               <p className="text-sm font-semibold text-stone-800 leading-relaxed">
-                Attenzione: questa operazione azzera i corrispettivi giornalieri ed
-                effettua la trasmissione telematica all&apos;Agenzia delle Entrate.
-                Procedere?
+                {zConfirmStep === 1
+                  ? "Attenzione: questa operazione azzera i corrispettivi giornalieri ed effettua la trasmissione telematica all'Agenzia delle Entrate. Vuoi proseguire?"
+                  : 'Confermi definitivamente l’invio del comando <printZReport /> al Registratore Telematico? L’operazione giornaliera non è reversibile.'}
               </p>
 
               <div className="rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-xs text-stone-600">
                 Modalità attiva:{' '}
                 <strong className="text-stone-900">
-                  {draft.workMode === 'simulation'
+                  {activeWorkMode === 'simulation'
                     ? 'Simulazione (Test Offline — nessun invio reale)'
-                    : `Stampa Reale (${draft.protocol}://${draft.ipAddress})`}
+                    : `Stampa Reale (${endpointPreview})`}
                 </strong>
               </div>
             </div>
@@ -763,22 +958,32 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
             <div className="px-5 py-4 border-t border-stone-200 bg-stone-50 flex items-center justify-end gap-2.5">
               <button
                 type="button"
-                onClick={() => setIsZConfirmOpen(false)}
+                onClick={() => setZConfirmStep(0)}
                 className="h-11 px-4 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 text-xs sm:text-sm font-bold text-stone-800 cursor-pointer"
               >
                 Annulla
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsZConfirmOpen(false);
-                  void handleRunFiscalReport('Z');
-                }}
-                className="h-11 px-5 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer"
-              >
-                <Printer className="w-4 h-4" />
-                <span>Conferma e Procedi</span>
-              </button>
+              {zConfirmStep === 1 ? (
+                <button
+                  type="button"
+                  onClick={() => setZConfirmStep(2)}
+                  className="h-11 px-5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-extrabold cursor-pointer"
+                >
+                  Prosegui (1/2)
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setZConfirmStep(0);
+                    void handleRunFiscalReport('Z');
+                  }}
+                  className="h-11 px-5 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>Conferma e Invia Report Z</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -815,10 +1020,10 @@ export const ImpostazioniCassaModal: React.FC<ImpostazioniCassaModalProps> = ({
         <div className="px-5 py-3.5 bg-white border-b border-stone-200 flex items-center justify-between gap-3 shrink-0">
           <div>
             <h2 className="text-base sm:text-lg font-extrabold text-stone-900">
-              Impostazioni Cassa — Stampante Fiscale Epson
+              Impostazioni Cassa — Custom Q3X-F RT
             </h2>
             <p className="text-xs text-stone-500">
-              Le modifiche vengono salvate automaticamente in locale
+              Custom Q3X-F RT (http://&lt;IP&gt;/xml/printer.htm) / Epson RT — salvataggio locale
             </p>
           </div>
           <button

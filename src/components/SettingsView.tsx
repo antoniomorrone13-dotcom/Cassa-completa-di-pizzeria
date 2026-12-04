@@ -33,6 +33,7 @@ import {
   testHardwareEndpoint,
 } from '../services/hardwareBridge';
 import {
+  ArubaSdiSettings,
   Category,
   ComandaPrinterProtocol,
   EpsonFiscalSettings,
@@ -48,6 +49,12 @@ import {
 import { formatCurrency } from '../utils/posCalculations';
 import { EpsonFiscalSettingsPanel } from './EpsonFiscalSettingsPanel';
 import { loadEpsonFiscalSettings } from '../services/epsonFiscalService';
+import {
+  DEFAULT_ARUBA_SDI_SETTINGS,
+  hasValidArubaCredentials,
+  loadArubaSdiSettings,
+  saveArubaSdiSettings,
+} from '../services/fatturaPaService';
 
 interface SettingsViewProps {
   products: Product[];
@@ -124,6 +131,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const [storeDraft, setStoreDraft] = useState<StoreSettings>(storeSettings);
   const [storeSavedFeedback, setStoreSavedFeedback] = useState(false);
+
+  const [arubaDraft, setArubaDraft] = useState<ArubaSdiSettings>(() =>
+    loadArubaSdiSettings()
+  );
+  const [arubaSavedFeedback, setArubaSavedFeedback] = useState(false);
 
   useEffect(() => {
     setStoreDraft(storeSettings);
@@ -671,13 +683,144 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </div>
 
-        {/* Right Column: Impostazioni Cassa Epson + Regime IVA + Store Settings */}
+        {/* Right Column: Impostazioni Cassa Custom Q3X-F RT + API Aruba + Regime IVA + Store Settings */}
         <div className="lg:col-span-4 space-y-6">
           <EpsonFiscalSettingsPanel
             settings={activeEpsonSettings}
             storeSettings={storeSettings}
             onChangeSettings={handleEpsonSettingsChange}
           />
+
+          {/* API Aruba Fatturazione Elettronica Card */}
+          <div className="bg-white rounded-2xl border border-stone-200 overflow-hidden">
+            <div className="px-5 py-4 border-b border-stone-200 flex items-center gap-3">
+              <div className="w-9 h-9 rounded-xl bg-orange-100 text-orange-800 flex items-center justify-center font-extrabold text-xs">
+                SDI
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-stone-900">
+                  API Aruba Fatturazione Elettronica
+                </h2>
+                <p className="text-xs text-stone-500">
+                  Invio diretto verso api.fatturazioneelettronica.aruba.it
+                </p>
+              </div>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const saved = saveArubaSdiSettings(arubaDraft);
+                setArubaDraft(saved);
+                setArubaSavedFeedback(true);
+                window.setTimeout(() => setArubaSavedFeedback(false), 2000);
+              }}
+              className="p-5 space-y-3.5"
+            >
+              <div className="rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-xs text-stone-700 leading-relaxed">
+                {hasValidArubaCredentials(arubaDraft) ? (
+                  <span className="font-semibold text-emerald-800">
+                    Credenziali API Aruba configurate: il pulsante &quot;Invia tramite API
+                    Aruba&quot; invierà l&apos;XML direttamente a Aruba.
+                  </span>
+                ) : (
+                  <span className="font-semibold text-orange-900">
+                    Credenziali assenti: le fatture saranno salvate con stato &quot;Da
+                    caricare su Aruba&quot; per il caricamento manuale del file XML.
+                  </span>
+                )}
+              </div>
+
+              <div>
+                <label
+                  htmlFor="aruba-username-input"
+                  className="block text-xs font-semibold text-stone-600 mb-1"
+                >
+                  Username API Aruba
+                </label>
+                <input
+                  id="aruba-username-input"
+                  type="text"
+                  autoComplete="username"
+                  value={arubaDraft.username}
+                  onChange={(e) =>
+                    setArubaDraft((prev) => ({ ...prev, username: e.target.value }))
+                  }
+                  placeholder="Es. ARUBA-WS-USER"
+                  className="w-full h-11 px-3.5 rounded-xl border border-stone-300 text-sm text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="aruba-password-input"
+                  className="block text-xs font-semibold text-stone-600 mb-1"
+                >
+                  Password API Aruba
+                </label>
+                <input
+                  id="aruba-password-input"
+                  type="password"
+                  autoComplete="current-password"
+                  value={arubaDraft.password}
+                  onChange={(e) =>
+                    setArubaDraft((prev) => ({ ...prev, password: e.target.value }))
+                  }
+                  placeholder="••••••••"
+                  className="w-full h-11 px-3.5 rounded-xl border border-stone-300 text-sm text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="aruba-upload-url-input"
+                  className="block text-xs font-semibold text-stone-600 mb-1"
+                >
+                  Endpoint Upload Fatture Aruba
+                </label>
+                <input
+                  id="aruba-upload-url-input"
+                  type="text"
+                  value={arubaDraft.uploadUrl}
+                  onChange={(e) =>
+                    setArubaDraft((prev) => ({ ...prev, uploadUrl: e.target.value }))
+                  }
+                  placeholder={DEFAULT_ARUBA_SDI_SETTINGS.uploadUrl}
+                  className="w-full h-10 px-3 rounded-xl border border-stone-300 font-mono-num text-xs text-stone-800 focus:outline-none focus:ring-2 focus:ring-orange-600"
+                />
+              </div>
+
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="submit"
+                  className="flex-1 h-11 rounded-xl bg-orange-700 hover:bg-orange-800 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  {arubaSavedFeedback ? (
+                    <>
+                      <Check className="w-4 h-4" />
+                      <span>Credenziali Aruba Salvate</span>
+                    </>
+                  ) : (
+                    <span>Salva Credenziali API Aruba</span>
+                  )}
+                </button>
+                {hasValidArubaCredentials(arubaDraft) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cleared = saveArubaSdiSettings({
+                        ...DEFAULT_ARUBA_SDI_SETTINGS,
+                      });
+                      setArubaDraft(cleared);
+                    }}
+                    className="h-11 px-3 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 text-xs font-bold text-stone-700 cursor-pointer"
+                  >
+                    Pulisci
+                  </button>
+                )}
+              </div>
+            </form>
+          </div>
 
           {/* Ventilazione IVA Card */}
           <div className="bg-white rounded-2xl border border-stone-200 overflow-hidden">

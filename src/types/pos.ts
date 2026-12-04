@@ -52,6 +52,8 @@ export interface VatBreakdownRow {
   vat: number;
 }
 
+export type ReceiptDocumentType = 'scontrino' | 'fattura';
+
 export interface Receipt {
   id: string;
   progressiveNumber: number;
@@ -66,8 +68,64 @@ export interface Receipt {
   paymentMethod: PaymentMethod;
   cashReceived?: number;
   changeGiven?: number;
+  codiceLotteria?: string;
+  documentType?: ReceiptDocumentType;
+  fatturaCollegataId?: string;
+  numeroFattura?: string;
   status: 'completed' | 'voided';
   voidedAt?: string;
+}
+
+export type CustomerType = 'azienda' | 'ditta_individuale' | 'privato';
+export type FatturaStatus = 'da_caricare_aruba' | 'da_inviare' | 'inviata' | 'scartata';
+
+export interface FatturaCliente {
+  tipoCliente: CustomerType;
+  ragioneSociale: string;
+  partitaIva: string;
+  codiceFiscale: string;
+  codiceDestinatario: string;
+  pec: string;
+  indirizzo: string;
+  cap: string;
+  comune: string;
+  provincia: string;
+  emailCortesia?: string;
+  note?: string;
+}
+
+export interface RubricaCliente extends FatturaCliente {
+  id: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ArubaSdiSettings {
+  username: string;
+  password: string;
+  authUrl: string;
+  uploadUrl: string;
+}
+
+export interface FatturaEmessa {
+  id: string;
+  numero: string;
+  progressivoNumero: number;
+  dataEmissione: string;
+  cliente: FatturaCliente;
+  items: CartItem[];
+  vatBreakdown?: VatBreakdownRow[];
+  imponibileTotale: number;
+  ivaTotale: number;
+  totaleDocumento: number;
+  discountAmount: number;
+  paymentMethod: PaymentMethod;
+  modalitaPagamentoCodice: 'MP01' | 'MP08';
+  statoInvio: FatturaStatus;
+  xmlContent: string;
+  receiptId?: string;
+  sdiNote?: string;
+  sentAt?: string;
 }
 
 export type RtProtocol = 'json-http' | 'epson-epos-xml' | 'web-serial' | 'system-print';
@@ -117,13 +175,24 @@ export interface HardwareConnections {
 
 export type EpsonWorkMode = 'simulation' | 'real';
 export type EpsonHttpProtocol = 'http' | 'https';
+export type RtDriverBrand = 'custom-q3x-rt' | 'epson-rt';
+
+export interface CustomQ3xRtSettings {
+  ipAddress: string;
+  operator: string;
+  workMode: EpsonWorkMode;
+  useCapacitorHttpFallback: boolean;
+  printNonFiscalOnInvoice: boolean;
+}
 
 export interface EpsonFiscalSettings {
+  activeDriver: RtDriverBrand;
   workMode: EpsonWorkMode;
   ipAddress: string;
   protocol: EpsonHttpProtocol;
   operator: string;
   vatVentilationDepartment: number;
+  customQ3x: CustomQ3xRtSettings;
 }
 
 export interface StoreSettings {

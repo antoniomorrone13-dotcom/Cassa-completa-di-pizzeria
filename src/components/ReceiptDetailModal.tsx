@@ -67,7 +67,9 @@ export const ReceiptDetailModal: React.FC<ReceiptDetailModalProps> = ({
             )}
             <div>
               <h2 id="receipt-modal-title" className="text-lg font-bold text-stone-900">
-                {justCompleted
+                {receipt.documentType === 'fattura'
+                  ? `Fattura ${receipt.numeroFattura || `#${String(receipt.progressiveNumber).padStart(3, '0')}`}`
+                  : justCompleted
                   ? 'Incasso Registrato'
                   : `Scontrino #${String(receipt.progressiveNumber).padStart(3, '0')}`}
               </h2>
@@ -121,11 +123,18 @@ export const ReceiptDetailModal: React.FC<ReceiptDetailModalProps> = ({
                 </p>
               )}
               <p className="text-[11px] font-bold mt-2">
-                DOCUMENTO GESTIONALE #{String(receipt.progressiveNumber).padStart(3, '0')}
+                {receipt.documentType === 'fattura'
+                  ? `DOCUMENTO NON FISCALE — FATTURA ${receipt.numeroFattura || ''}`
+                  : `DOCUMENTO GESTIONALE #${String(receipt.progressiveNumber).padStart(3, '0')}`}
               </p>
               <p className="text-[11px] text-stone-500">
                 {formatDateTime(receipt.timestamp)}
               </p>
+              {receipt.codiceLotteria && (
+                <p className="mt-1 font-sans text-[11px] font-extrabold text-orange-800">
+                  Cod. Lotteria: {receipt.codiceLotteria}
+                </p>
+              )}
               {receipt.status === 'voided' && (
                 <p className="mt-1.5 font-sans font-bold text-red-700 uppercase">
                   *** SCONTRINO ANNULLATO ***

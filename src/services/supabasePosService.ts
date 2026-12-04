@@ -56,6 +56,10 @@ interface ReceiptLocalMeta {
   vatMode?: VatMode;
   vatBreakdown?: VatBreakdownRow[];
   items?: CartItem[];
+  codiceLotteria?: string;
+  documentType?: 'scontrino' | 'fattura';
+  fatturaCollegataId?: string;
+  numeroFattura?: string;
 }
 
 type CompactVatTuple = [VatRate, number, number, number, number?];
@@ -75,6 +79,9 @@ interface CompactReceiptMeta {
   dl?: string | null;
   cr?: number;
   cg?: number;
+  cl?: string;
+  dt?: 's' | 'f';
+  nf?: string;
   vb?: CompactVatTuple[];
   l?: CompactLineTuple[];
 }
@@ -263,6 +270,9 @@ function parseReceiptMetaFromNote(
       dl: typeof parsed.dl === 'string' ? parsed.dl : null,
       cr: typeof parsed.cr === 'number' ? roundCurrency(parsed.cr) : undefined,
       cg: typeof parsed.cg === 'number' ? roundCurrency(parsed.cg) : undefined,
+      cl: typeof parsed.cl === 'string' && parsed.cl ? parsed.cl : undefined,
+      dt: parsed.dt === 'f' ? 'f' : parsed.dt === 's' ? 's' : undefined,
+      nf: typeof parsed.nf === 'string' && parsed.nf ? parsed.nf : undefined,
       vb: Array.isArray(parsed.vb) ? parsed.vb : undefined,
       l: Array.isArray(parsed.l) ? parsed.l : undefined,
     };
@@ -841,6 +851,15 @@ function buildCompactReceiptMeta(
   if (typeof receipt.changeGiven === 'number') {
     meta.cg = roundCurrency(receipt.changeGiven);
   }
+  if (receipt.codiceLotteria) {
+    meta.cl = receipt.codiceLotteria;
+  }
+  if (receipt.documentType === 'fattura') {
+    meta.dt = 'f';
+    if (receipt.numeroFattura) {
+      meta.nf = receipt.numeroFattura;
+    }
+  }
   if (includeDetails) {
     if (Array.isArray(receipt.vatBreakdown) && receipt.vatBreakdown.length > 0) {
       meta.vb = receipt.vatBreakdown.map((row) =>
@@ -879,7 +898,11 @@ function buildSaleNote(
     .join(', ');
   const suffix = receipt.items.length > 3 ? ` (+${receipt.items.length - 3})` : '';
   const discountPart = receipt.discountLabel ? ` · ${receipt.discountLabel}` : '';
-  const humanSummary = `Scontrino ${num}: ${itemSummary}${suffix}${discountPart}`
+  const prefix =
+    receipt.documentType === 'fattura'
+      ? `Fattura ${receipt.numeroFattura || num}`
+      : `Scontrino ${num}`;
+  const humanSummary = `${prefix}: ${itemSummary}${suffix}${discountPart}`
     .trim()
     .slice(0, 140);
   const methodTag =
@@ -1235,6 +1258,13 @@ export async function fetchMovementsAndReceiptsFromSupabase(
         paymentMethod: resolvePaymentMethod(row.metodo_pagamento, row.note),
         cashReceived: supabaseMeta?.cr ?? localMeta?.cashReceived,
         changeGiven: supabaseMeta?.cg ?? localMeta?.changeGiven,
+        codiceLotteria: supabaseMeta?.cl ?? localMeta?.codiceLotteria,
+        documentType:
+          supabaseMeta?.dt === 'f'
+            ? 'fattura'
+            : localMeta?.documentType || 'scontrino',
+        fatturaCollegataId: localMeta?.fatturaCollegataId,
+        numeroFattura: supabaseMeta?.nf ?? localMeta?.numeroFattura,
         status: voidedAt ? 'voided' : 'completed',
         voidedAt,
       };
@@ -1498,6 +1528,10 @@ export async function completeSaleInSupabase(
     vatMode: alignedDraft.vatMode,
     vatBreakdown: alignedDraft.vatBreakdown,
     items: alignedDraft.items,
+    codiceLotteria: alignedDraft.codiceLotteria,
+    documentType: alignedDraft.documentType,
+    fatturaCollegataId: alignedDraft.fatturaCollegataId,
+    numeroFattura: alignedDraft.numeroFattura,
   };
   saveMetaMap(RECEIPT_META_KEY, receiptMetaMap);
 

@@ -38,6 +38,8 @@ import { ComandaModal } from './ComandaModal';
 import { CustomPriceKeypadModal } from './CustomPriceKeypadModal';
 import { DiscountModal } from './DiscountModal';
 import { ImpostazioniCassaModal } from './EpsonFiscalSettingsPanel';
+import { FatturaArchivioView } from './FatturaArchivioView';
+import { FatturaModal } from './FatturaModal';
 import { HistoryClosureView } from './HistoryClosureView';
 import { InlinePriceKeypad } from './InlinePriceKeypad';
 import { MultiplyProductModal } from './MultiplyProductModal';
@@ -55,6 +57,7 @@ import {
 import { PaymentMethodModal } from './PaymentMethodModal';
 import { ProductQuickEditModal } from './ProductQuickEditModal';
 import { ReceiptDetailModal } from './ReceiptDetailModal';
+import { RubricaClientiView } from './RubricaClientiView';
 import { SettingsView } from './SettingsView';
 import { WeightKeypadModal } from './WeightKeypadModal';
 import {
@@ -65,12 +68,24 @@ import {
 import { formatSupabaseError, supabase } from '../lib/supabase';
 import { computeActiveCashSessionSummary } from '../services/cashSessionStorage';
 import {
+  buildCustomQ3xNonFiscalInvoiceSlipXml,
+  sendCustomQ3xXml,
+} from '../services/customQ3xRtService';
+import {
+  ARUBA_UPLOAD_REMINDER_MESSAGE,
+  hasValidArubaCredentials,
+  loadArubaSdiSettings,
+  loadIssuedInvoices,
+  saveIssuedInvoices,
+} from '../services/fatturaPaService';
+import {
   DispatchResult,
   sendComandaToPrinter,
   sendCorrispettiviClosureToRt,
   verifyRawBtSwitch,
 } from '../services/hardwareBridge';
 import { loadEpsonFiscalSettings } from '../services/epsonFiscalService';
+import { loadRubricaClienti } from '../services/rubricaClientiService';
 import {
   closeCashSessionInSupabase,
   completeSaleInSupabase,
@@ -96,10 +111,12 @@ import {
   Category,
   DiscountConfig,
   EpsonFiscalSettings,
+  FatturaEmessa,
   LoadedComanda,
   PaymentMethod,
   Product,
   Receipt,
+  RubricaCliente,
   StoreSettings,
   VatRate,
 } from '../types/pos';
@@ -155,7 +172,12 @@ function safeSaveToStorage(key: string, value: unknown): void {
   }
 }
 
-export type PuntoCassaTab = 'cassa' | 'storico' | 'impostazioni';
+export type PuntoCassaTab =
+  | 'cassa'
+  | 'storico'
+  | 'fatture'
+  | 'clienti'
+  | 'impostazioni';
 
 export interface PuntoCassaAppProps {
   initialTab?: PuntoCassaTab;
@@ -196,6 +218,14 @@ export function PuntoCassaApp({
     loadEpsonFiscalSettings()
   );
   const [epsonSuccessToast, setEpsonSuccessToast] = useState<string | null>(null);
+  const [issuedFatture, setIssuedFatture] = useState<FatturaEmessa[]>(() =>
+    loadIssuedInvoices()
+  );
+  const [rubricaClienti, setRubricaClienti] = useState<RubricaCliente[]>(() =>
+    loadRubricaClienti()
+  );
+  const [invoiceFlowMethod, setInvoiceFlowMethod] =
+    useState<PaymentMethod | null>(null);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
 
   useEffect(() => {
@@ -282,11 +312,15 @@ export function PuntoCassaApp({
         ? DEFAULT_STORE_SETTINGS.storeName
         : saved.storeName;
     const address =
-      !saved.address || saved.address === 'Via Roma 42, 20121 Milano'
+      !saved.address ||
+      saved.address === 'Via Roma 42, 20121 Milano' ||
+      saved.address === 'Via delle Sirene sn\n74020 Torricella Ta'
         ? DEFAULT_STORE_SETTINGS.address
         : saved.address;
     const vatNumber =
-      !saved.vatNumber || saved.vatNumber === 'P.IVA 08452910964'
+      !saved.vatNumber ||
+      saved.vatNumber === 'P.IVA 08452910964' ||
+      saved.vatNumber === 'P.I. 03071610731,C.F. MRRCSM77S02E882Q'
         ? DEFAULT_STORE_SETTINGS.vatNumber
         : saved.vatNumber;
     const phone =
@@ -685,6 +719,7 @@ export function PuntoCassaApp({
       noteEditingItem ||
       isDiscountOpen ||
       isPaymentMethodOpen ||
+      invoiceFlowMethod !== null ||
       isCashOpen ||
       isComandaOpen ||
       isCustomPriceOpen ||
@@ -1318,11 +1353,35 @@ export function PuntoCassaApp({
     }
   };
 
+  const handleUpdateIssuedFatture = useCallback((next: FatturaEmessa[]) => {
+    setIssuedFatture(next);
+    saveIssuedInvoices(next);
+  }, []);
+
+  const handlePrintNonFiscalInvoiceCourtesy = useCallback(
+    async (fattura: FatturaEmessa) => {
+      if (epsonSettings.activeDriver !== 'custom-q3x-rt') return;
+      const xml = buildCustomQ3xNonFiscalInvoiceSlipXml(
+        fattura,
+        storeSettings,
+        epsonSettings.customQ3x.operator
+      );
+      const res = await sendCustomQ3xXml(xml, epsonSettings.customQ3x);
+      setEpsonSuccessToast(
+        res.ok
+          ? `Promemoria non fiscale Fattura ${fattura.numero}: ${res.message}`
+          : `Promemoria non fiscale (${fattura.numero}): ${res.message}`
+      );
+    },
+    [epsonSettings, storeSettings]
+  );
+
   // Finalize checkout (requires open cash session and ALWAYS verifies POS & RT connections before closing receipt)
   const finalizeReceipt = (
     paymentMethod: PaymentMethod,
     cashReceived?: number,
-    changeGiven?: number
+    changeGiven?: number,
+    codiceLotteria?: string
   ) => {
     if (cart.length === 0) return;
 
@@ -1333,6 +1392,12 @@ export function PuntoCassaApp({
     }
 
     setCheckoutError(null);
+
+    // Mandatory fiscal rule: lottery code only allowed on electronic payments > 0.00 EUR
+    const normalizedLottery =
+      paymentMethod !== 'Contanti' && totals.totalGross > 0 && codiceLotteria
+        ? codiceLotteria.trim().toUpperCase()
+        : undefined;
 
     const newReceipt: Receipt = {
       id: `rec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1348,6 +1413,8 @@ export function PuntoCassaApp({
       paymentMethod,
       cashReceived,
       changeGiven,
+      codiceLotteria: normalizedLottery,
+      documentType: 'scontrino',
       status: 'completed',
     };
 
@@ -1356,6 +1423,102 @@ export function PuntoCassaApp({
       paymentMethod,
       receiptDraft: newReceipt,
     });
+  };
+
+  // Issue Electronic Invoice instead of Fiscal Receipt (anti-duplication: NEVER sends <printerFiscalReceipt>)
+  const handleEmitFattura = async ({
+    fattura,
+    printNonFiscalCourtesySlip,
+  }: {
+    fattura: FatturaEmessa;
+    printNonFiscalCourtesySlip: boolean;
+  }) => {
+    if (!activeCashSession) {
+      setInvoiceFlowMethod(null);
+      setIsOpeningModalRequested(true);
+      return;
+    }
+
+    setSessionActionPending(true);
+    setSupabaseError(null);
+    setCheckoutError(null);
+
+    try {
+      const updatedList = [fattura, ...issuedFatture];
+      handleUpdateIssuedFatture(updatedList);
+
+      // Record accounting movement & stock deduction in Supabase marked explicitly as Fattura (non-RT)
+      const invoiceAccountingReceipt: Receipt = {
+        id: `inv-${fattura.id}`,
+        progressiveNumber: nextProgressiveNumber,
+        timestamp: fattura.dataEmissione,
+        items: fattura.items,
+        subtotalGross: totals.subtotalGross,
+        discountAmount: totals.discountAmount,
+        discountLabel: totals.discountLabel,
+        totalGross: fattura.totaleDocumento,
+        vatMode: 'analitica',
+        vatBreakdown: fattura.vatBreakdown || totals.vatBreakdown,
+        paymentMethod: fattura.paymentMethod,
+        documentType: 'fattura',
+        fatturaCollegataId: fattura.id,
+        numeroFattura: fattura.numero,
+        status: 'completed',
+      };
+
+      await completeSaleInSupabase(
+        invoiceAccountingReceipt,
+        knownProductIds,
+        activeCashSession.session.id
+      );
+
+      let courtesyNotice = '';
+      if (
+        printNonFiscalCourtesySlip &&
+        epsonSettings.activeDriver === 'custom-q3x-rt'
+      ) {
+        const nonFiscalXml = buildCustomQ3xNonFiscalInvoiceSlipXml(
+          fattura,
+          storeSettings,
+          epsonSettings.customQ3x.operator
+        );
+        const nfRes = await sendCustomQ3xXml(
+          nonFiscalXml,
+          epsonSettings.customQ3x
+        );
+        courtesyNotice = nfRes.simulated
+          ? ' · Promemoria non fiscale simulato.'
+          : nfRes.ok
+          ? ' · Promemoria non fiscale stampato su RT.'
+          : ` · Promemoria RT non stampato (${nfRes.errorCode || 'rete'}).`;
+      }
+
+      setCart([]);
+      setDiscount(null);
+      setLoadedComandeMeta({});
+      setInvoiceFlowMethod(null);
+      setMobileCartOpen(false);
+      setActiveTab('fatture');
+      const hasArubaCreds = hasValidArubaCredentials(loadArubaSdiSettings());
+      setEpsonSuccessToast(
+        hasArubaCreds
+          ? `Fattura ${fattura.numero} emessa (${formatCurrency(
+              fattura.totaleDocumento
+            )}) — Pronta per invio tramite API Aruba${courtesyNotice}`
+          : `Fattura ${fattura.numero} emessa — ${ARUBA_UPLOAD_REMINDER_MESSAGE}${courtesyNotice}`
+      );
+      await refreshSupabaseData(true);
+    } catch (error) {
+      setInvoiceFlowMethod(null);
+      setSupabaseError(
+        formatSupabaseError(
+          error,
+          'Errore durante il salvataggio della fattura su Supabase.'
+        )
+      );
+    } finally {
+      setSessionActionPending(false);
+    }
   };
 
   // Void receipt from history (inserts compensating uscita and restores giacenza on Supabase)
@@ -2033,6 +2196,28 @@ export function PuntoCassaApp({
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('fatture')}
+            className={`h-10 px-2.5 sm:px-3.5 lg:px-4 rounded-xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap shrink-0 ${
+              activeTab === 'fatture'
+                ? 'bg-orange-700 text-white'
+                : 'text-stone-600 hover:bg-stone-100 hover:text-stone-900'
+            }`}
+          >
+            Fatture ({issuedFatture.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('clienti')}
+            className={`h-10 px-2.5 sm:px-3.5 lg:px-4 rounded-xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap shrink-0 ${
+              activeTab === 'clienti'
+                ? 'bg-orange-700 text-white'
+                : 'text-stone-600 hover:bg-stone-100 hover:text-stone-900'
+            }`}
+          >
+            Clienti ({rubricaClienti.length})
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('impostazioni')}
             className={`h-10 px-2.5 sm:px-3.5 lg:px-4 rounded-xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap shrink-0 ${
               activeTab === 'impostazioni'
@@ -2049,12 +2234,12 @@ export function PuntoCassaApp({
           <button
             type="button"
             onClick={() => setIsImpostazioniCassaOpen(true)}
-            title="Impostazioni Cassa — Stampante Fiscale Epson"
+            title="Impostazioni Cassa — Stampante Fiscale Custom Q3X-F RT"
             className="h-10 px-2.5 sm:px-3 rounded-xl border border-stone-200 bg-white hover:bg-stone-100 text-xs font-bold text-stone-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-[0.98] transition-all cursor-pointer"
           >
             <Settings2 className="w-4 h-4 text-orange-700 shrink-0" />
-            <span className="hidden sm:inline">Impostazioni Cassa</span>
-            <span className="sm:hidden">Epson</span>
+            <span className="hidden sm:inline">Custom Q3X-F RT</span>
+            <span className="sm:hidden">Q3X-F RT</span>
           </button>
           {activeCashSession && (
             <button
@@ -2273,25 +2458,25 @@ export function PuntoCassaApp({
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
                     {folderSummaries.map((folder) => (
                       <button
                         key={folder.category}
                         type="button"
                         onClick={() => setSelectedCategory(folder.category)}
-                        className="group min-h-[88px] p-3.5 rounded-xl border border-stone-200 bg-white hover:border-orange-400 hover:bg-orange-50/40 text-left flex flex-col justify-between transition-all duration-150 active:scale-[0.98]"
+                        className="group min-h-[104px] p-4 rounded-2xl border border-stone-200 bg-white hover:border-orange-400 hover:bg-orange-50/40 text-left flex flex-col justify-between transition-all duration-150 active:scale-[0.98] touch-manipulation cursor-pointer"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <div className="w-9 h-9 rounded-lg bg-amber-100 text-amber-800 group-hover:bg-orange-700 group-hover:text-white flex items-center justify-center transition-colors shrink-0">
-                            <Folder className="w-4 h-4" />
+                          <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-800 group-hover:bg-orange-700 group-hover:text-white flex items-center justify-center transition-colors shrink-0">
+                            <Folder className="w-5 h-5" />
                           </div>
-                          <span className="font-mono-num text-[11px] font-bold text-stone-500">
+                          <span className="font-mono-num text-xs font-bold text-stone-500">
                             {folder.count}
                           </span>
                         </div>
 
-                        <div className="mt-2">
-                          <h3 className="text-sm font-extrabold text-stone-900 truncate">
+                        <div className="mt-2.5">
+                          <h3 className="text-sm sm:text-[15px] font-extrabold text-stone-900 truncate">
                             {folder.category}
                           </h3>
                           <p className="text-[11px] text-stone-500 mt-0.5 line-clamp-1">
@@ -2514,12 +2699,15 @@ export function PuntoCassaApp({
         <HistoryClosureView
           receipts={receipts}
           storeSettings={storeSettings}
+          epsonSettings={epsonSettings}
+          fattureCount={issuedFatture.length}
           activeSession={activeCashSession}
           closedSessions={closedSessions}
           isClosingSession={sessionActionPending}
           sessionError={supabaseError}
           onOpenCashModal={() => setIsOpeningModalRequested(true)}
           onOpenMovementModal={() => setIsMovementModalOpen(true)}
+          onOpenFatture={() => setActiveTab('fatture')}
           onCloseCashSession={handleCloseCashSession}
           onVoidReceipt={(id) => void handleVoidReceipt(id)}
           onInspectReceipt={(receipt) =>
@@ -2527,6 +2715,27 @@ export function PuntoCassaApp({
           }
           onRefreshData={() => void refreshSupabaseData(false)}
           isRefreshing={dataLoading}
+        />
+      )}
+
+      {activeTab === 'fatture' && (
+        <FatturaArchivioView
+          fatture={issuedFatture}
+          storeSettings={storeSettings}
+          onUpdateFatture={handleUpdateIssuedFatture}
+          onPrintNonFiscalCourtesy={
+            epsonSettings.activeDriver === 'custom-q3x-rt'
+              ? handlePrintNonFiscalInvoiceCourtesy
+              : undefined
+          }
+          onOpenArubaSettings={() => setActiveTab('impostazioni')}
+        />
+      )}
+
+      {activeTab === 'clienti' && (
+        <RubricaClientiView
+          clienti={rubricaClienti}
+          onChangeClienti={setRubricaClienti}
         />
       )}
 
@@ -2595,15 +2804,33 @@ export function PuntoCassaApp({
         isOpen={isPaymentMethodOpen}
         totalGross={totals.totalGross}
         isBusy={sessionActionPending}
-        onSelectDirectMethod={(method, cashReceived, changeGiven) => {
+        onSelectDirectMethod={(method, cashReceived, changeGiven, codiceLotteria) => {
           setIsPaymentMethodOpen(false);
-          finalizeReceipt(method, cashReceived, changeGiven);
+          finalizeReceipt(method, cashReceived, changeGiven, codiceLotteria);
         }}
         onSelectCashWithChange={() => {
           setIsPaymentMethodOpen(false);
           setIsCashOpen(true);
         }}
+        onProceedToInvoice={(method) => {
+          setIsPaymentMethodOpen(false);
+          setInvoiceFlowMethod(method);
+        }}
         onClose={() => setIsPaymentMethodOpen(false)}
+      />
+
+      <FatturaModal
+        isOpen={invoiceFlowMethod !== null}
+        items={cart}
+        discountAmount={totals.discountAmount}
+        paymentMethod={invoiceFlowMethod || 'Contanti'}
+        storeSettings={storeSettings}
+        rubricaClienti={rubricaClienti}
+        onRubricaUpdated={setRubricaClienti}
+        defaultPrintNonFiscalSlip={epsonSettings.customQ3x.printNonFiscalOnInvoice}
+        isSubmitting={sessionActionPending}
+        onEmitFattura={(payload) => void handleEmitFattura(payload)}
+        onClose={() => setInvoiceFlowMethod(null)}
       />
 
       <CashPaymentModal

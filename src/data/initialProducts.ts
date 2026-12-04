@@ -58,9 +58,9 @@ export const DEFAULT_HARDWARE_CONNECTIONS: HardwareConnections = {
 
 export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   storeName: 'Panificio Morrone Cosimo',
-  address: 'Via delle Sirene sn\n74020 Torricella Ta',
+  address: 'Via delle Sirene SNC\n74020 Torricella (TA)',
   phone: 'Tel e Whatsapp 3287212060',
-  vatNumber: 'P.I. 03071610731,C.F. MRRCSM77S02E882Q',
+  vatNumber: 'P.IVA 03471610731 · C.F. MRRCSM77S02E882Q',
   receiptFooter: 'Grazie per averci scelto — Buon appetito!',
   vatMode: 'ventilata',
   ventilationPurchases: {

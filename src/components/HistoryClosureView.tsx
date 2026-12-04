@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDownCircle,
   ArrowUpCircle,
   Ban,
@@ -8,6 +9,8 @@ import {
   CheckCircle2,
   CreditCard,
   Eye,
+  FileCode2,
+  FileText,
   History,
   Loader2,
   Lock,
@@ -19,8 +22,20 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import {
+  CustomQ3xDispatchResult,
+  buildCustomQ3xZReportXml,
+  sendCustomQ3xXml,
+} from '../services/customQ3xRtService';
+import {
+  EpsonPrintDispatchResult,
+  buildEpsonZReportXml,
+  loadEpsonFiscalSettings,
+  sendEpsonFiscalXml,
+} from '../services/epsonFiscalService';
+import {
   ActiveCashSessionSummary,
   CashSession,
+  EpsonFiscalSettings,
   Receipt,
   StoreSettings,
   VatRate,
@@ -37,12 +52,15 @@ import {
 interface HistoryClosureViewProps {
   receipts: Receipt[];
   storeSettings: StoreSettings;
+  epsonSettings?: EpsonFiscalSettings;
+  fattureCount?: number;
   activeSession: ActiveCashSessionSummary | null;
   closedSessions: CashSession[];
   isClosingSession: boolean;
   sessionError: string | null;
   onOpenCashModal: () => void;
   onOpenMovementModal: () => void;
+  onOpenFatture?: () => void;
   onCloseCashSession: (
     sessionId: string,
     totaleContantiContati: number,
@@ -57,12 +75,15 @@ interface HistoryClosureViewProps {
 export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
   receipts,
   storeSettings,
+  epsonSettings,
+  fattureCount = 0,
   activeSession,
   closedSessions,
   isClosingSession,
   sessionError,
   onOpenCashModal,
   onOpenMovementModal,
+  onOpenFatture,
   onCloseCashSession,
   onVoidReceipt,
   onInspectReceipt,
@@ -79,6 +100,14 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
   const [closingNotes, setClosingNotes] = useState<string>('');
   const [closingLocalError, setClosingLocalError] = useState<string | null>(null);
   const [lastClosedBanner, setLastClosedBanner] = useState<string | null>(null);
+
+  // Fiscal RT Azzeramento Z state (double confirmation)
+  const [zConfirmStep, setZConfirmStep] = useState<0 | 1 | 2>(0);
+  const [zDispatching, setZDispatching] = useState<boolean>(false);
+  const [zResult, setZResult] = useState<
+    CustomQ3xDispatchResult | EpsonPrintDispatchResult | null
+  >(null);
+  const [showZXml, setShowZXml] = useState<boolean>(false);
 
   const dayReceipts = useMemo(() => {
     return receipts
@@ -213,6 +242,29 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
     }, 80);
   };
 
+  const activeRtSettings = epsonSettings || loadEpsonFiscalSettings();
+  const isCustomRtActive = activeRtSettings.activeDriver === 'custom-q3x-rt';
+
+  const handleExecuteFiscalZReport = async () => {
+    if (zDispatching) return;
+    setZDispatching(true);
+    setZResult(null);
+    setShowZXml(false);
+
+    const dispatch = isCustomRtActive
+      ? await sendCustomQ3xXml(buildCustomQ3xZReportXml(), activeRtSettings.customQ3x)
+      : await sendEpsonFiscalXml(
+          buildEpsonZReportXml(activeRtSettings),
+          activeRtSettings
+        );
+
+    setZDispatching(false);
+    setZResult(dispatch);
+    if (dispatch.simulated) {
+      setShowZXml(true);
+    }
+  };
+
   const formattedDateLabel = new Date(`${selectedDate}T12:00:00`).toLocaleDateString('it-IT', {
     weekday: 'long',
     day: '2-digit',
@@ -310,7 +362,32 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {onOpenFatture && (
+              <button
+                type="button"
+                onClick={onOpenFatture}
+                className="h-10 px-3.5 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 text-stone-800 text-xs font-bold flex items-center gap-1.5 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <FileText className="w-4 h-4 text-orange-700" />
+                <span>Archivio Fatture ({fattureCount})</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={zDispatching}
+              onClick={() => setZConfirmStep(1)}
+              className="h-10 px-4 rounded-xl bg-red-700 hover:bg-red-800 disabled:opacity-60 text-white text-xs font-extrabold flex items-center gap-1.5 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {zDispatching ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Printer className="w-4 h-4" />
+              )}
+              <span>Chiusura Fiscale RT (Azzeramento Z)</span>
+            </button>
+
             {activeSession ? (
               <button
                 type="button"
@@ -332,6 +409,50 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
             )}
           </div>
         </div>
+
+        {zResult && (
+          <div
+            role={zResult.ok ? 'status' : 'alert'}
+            className={`mx-5 mt-4 rounded-xl border p-3.5 space-y-2 ${
+              zResult.ok
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-950'
+                : 'border-red-300 bg-red-50 text-red-950'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                {zResult.ok ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+                )}
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold">
+                    {zResult.simulated
+                      ? 'Azzeramento Fiscale Z — Simulazione Offline'
+                      : zResult.ok
+                      ? 'Azzeramento Fiscale Z inviato con successo'
+                      : 'Errore invio Azzeramento Fiscale Z'}
+                  </p>
+                  <p className="text-xs opacity-90 mt-0.5 break-words">{zResult.message}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowZXml((p) => !p)}
+                className="h-8 px-2.5 rounded-lg bg-white border border-black/15 text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+              >
+                <FileCode2 className="w-3.5 h-3.5" />
+                <span>{showZXml ? 'Nascondi XML' : 'XML Z'}</span>
+              </button>
+            </div>
+            {showZXml && (
+              <pre className="p-2.5 rounded-lg bg-stone-950 text-emerald-300 font-mono-num text-[11px] overflow-x-auto">
+                {zResult.xmlSent}
+              </pre>
+            )}
+          </div>
+        )}
 
         {activeSession && (
           <div className="p-5 grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -729,6 +850,22 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
                           )}
                           {receipt.paymentMethod}
                         </span>
+                        {receipt.codiceLotteria && (
+                          <>
+                            <span className="text-stone-300">·</span>
+                            <span className="font-mono-num text-[11px] font-bold text-orange-700">
+                              Lotteria {receipt.codiceLotteria}
+                            </span>
+                          </>
+                        )}
+                        {receipt.documentType === 'fattura' && (
+                          <>
+                            <span className="text-stone-300">·</span>
+                            <span className="text-[11px] font-bold text-stone-700">
+                              Fattura {receipt.numeroFattura || ''}
+                            </span>
+                          </>
+                        )}
                         {isVoided && (
                           <>
                             <span className="text-stone-300">·</span>
@@ -1057,6 +1194,87 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
           </div>
         )}
       </section>
+
+      {/* Double Confirmation Dialog for Chiusura Fiscale RT (Azzeramento Z) */}
+      {zConfirmStep > 0 && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-stone-950/65 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="history-z-confirm-title"
+        >
+          <div className="w-full max-w-md bg-white rounded-2xl border border-stone-200 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-stone-200 bg-red-50 flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-red-100 text-red-700 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <h3
+                id="history-z-confirm-title"
+                className="text-base font-extrabold text-red-950"
+              >
+                {zConfirmStep === 1
+                  ? 'Chiusura Fiscale RT — Conferma 1/2'
+                  : 'Conferma Finale Azzeramento Z (2/2)'}
+              </h3>
+            </div>
+
+            <div className="p-5 space-y-3">
+              <p className="text-sm font-semibold text-stone-800 leading-relaxed">
+                {zConfirmStep === 1
+                  ? "Attenzione: la Chiusura Fiscale RT (Azzeramento Z) azzera la memoria giornaliera ed invia i corrispettivi telematici all'Agenzia delle Entrate. Vuoi procedere?"
+                  : 'Confermi definitivamente di voler inviare <printerFiscalReport><printZReport /></printerFiscalReport> al Registratore Telematico?'}
+              </p>
+              <div className="rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 text-xs text-stone-600">
+                Driver attivo:{' '}
+                <strong className="text-stone-900">
+                  {isCustomRtActive
+                    ? `Custom Q3X-F RT (${activeRtSettings.customQ3x.ipAddress}) — ${
+                        activeRtSettings.customQ3x.workMode === 'simulation'
+                          ? 'Simulazione Offline'
+                          : 'Stampa Reale LAN'
+                      }`
+                    : `Epson RT (${activeRtSettings.ipAddress}) — ${
+                        activeRtSettings.workMode === 'simulation'
+                          ? 'Simulazione Offline'
+                          : 'Stampa Reale'
+                      }`}
+                </strong>
+              </div>
+            </div>
+
+            <div className="px-5 py-4 border-t border-stone-200 bg-stone-50 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setZConfirmStep(0)}
+                className="h-11 px-4 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 text-xs sm:text-sm font-bold text-stone-800 cursor-pointer"
+              >
+                Annulla
+              </button>
+              {zConfirmStep === 1 ? (
+                <button
+                  type="button"
+                  onClick={() => setZConfirmStep(2)}
+                  className="h-11 px-5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-extrabold cursor-pointer"
+                >
+                  Prosegui (1/2)
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setZConfirmStep(0);
+                    void handleExecuteFiscalZReport();
+                  }}
+                  className="h-11 px-5 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>Conferma Azzeramento Z</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

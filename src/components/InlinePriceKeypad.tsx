@@ -266,14 +266,14 @@ export const InlinePriceKeypad: React.FC<InlinePriceKeypadProps> = ({
           )}
         </div>
 
-        {/* Compact 4x4 Numeric Keypad with Oversized Legible Numbers */}
-        <div className="grid grid-cols-4 gap-1.5 shrink-0">
+        {/* Compact 4x4 Numeric Keypad with Oversized Legible Numbers (Android Touch POS 10"-15.6") */}
+        <div className="grid grid-cols-4 gap-2 shrink-0">
           {['1', '2', '3'].map((digit) => (
             <button
               key={digit}
               type="button"
               onClick={() => handleKey(digit)}
-              className="h-11 lg:h-12 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-900 text-[30px] lg:text-[36px] font-black leading-none font-mono-num flex items-center justify-center active:scale-[0.95] transition-all"
+              className="h-12 lg:h-[52px] rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-900 text-[30px] lg:text-[36px] font-black leading-none font-mono-num flex items-center justify-center active:scale-[0.95] transition-all touch-manipulation cursor-pointer"
             >
               {digit}
             </button>
@@ -282,7 +282,7 @@ export const InlinePriceKeypad: React.FC<InlinePriceKeypadProps> = ({
             type="button"
             onClick={handleBackspace}
             aria-label="Cancella ultima cifra"
-            className="h-11 lg:h-12 rounded-lg border border-stone-300 bg-white hover:bg-stone-50 text-stone-700 font-semibold flex items-center justify-center active:scale-[0.95] transition-all"
+            className="h-12 lg:h-[52px] rounded-xl border border-stone-300 bg-white hover:bg-stone-50 text-stone-700 font-semibold flex items-center justify-center active:scale-[0.95] transition-all touch-manipulation cursor-pointer"
           >
             <Delete className="w-5 h-5" />
           </button>
@@ -292,7 +292,7 @@ export const InlinePriceKeypad: React.FC<InlinePriceKeypadProps> = ({
               key={digit}
               type="button"
               onClick={() => handleKey(digit)}
-              className="h-11 lg:h-12 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-900 text-[30px] lg:text-[36px] font-black leading-none font-mono-num flex items-center justify-center active:scale-[0.95] transition-all"
+              className="h-12 lg:h-[52px] rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-900 text-[30px] lg:text-[36px] font-black leading-none font-mono-num flex items-center justify-center active:scale-[0.95] transition-all touch-manipulation cursor-pointer"
             >
               {digit}
             </button>
@@ -302,7 +302,7 @@ export const InlinePriceKeypad: React.FC<InlinePriceKeypadProps> = ({
             onClick={handleMultiply}
             title="Moltiplica numero per prezzo o articolo"
             aria-label="Moltiplica"
-            className={`h-11 lg:h-12 rounded-lg border text-[28px] lg:text-[32px] font-black leading-none font-mono-num flex items-center justify-center active:scale-[0.95] transition-all ${
+            className={`h-12 lg:h-[52px] rounded-xl border text-[28px] lg:text-[32px] font-black leading-none font-mono-num flex items-center justify-center active:scale-[0.95] transition-all touch-manipulation cursor-pointer ${
               pendingMultiplier !== null
                 ? 'bg-orange-700 border-orange-700 text-white'
                 : 'bg-amber-100 hover:bg-amber-200 border-amber-300 text-amber-900'
@@ -316,7 +316,7 @@ export const InlinePriceKeypad: React.FC<InlinePriceKeypadProps> = ({
               key={digit}
               type="button"
               onClick={() => handleKey(digit)}
-              className="h-11 lg:h-12 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-900 text-[30px] lg:text-[36px] font-black leading-none font-mono-num flex items-center justify-center active:scale-[0.95] transition-all"
+              className="h-12 lg:h-[52px] rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-900 text-[30px] lg:text-[36px] font-black leading-none font-mono-num flex items-center justify-center active:scale-[0.95] transition-all touch-manipulation cursor-pointer"
             >
               {digit}
             </button>
@@ -324,7 +324,7 @@ export const InlinePriceKeypad: React.FC<InlinePriceKeypadProps> = ({
           <button
             type="button"
             onClick={handleClear}
-            className="h-11 lg:h-12 rounded-lg bg-stone-200/80 hover:bg-stone-300 text-stone-800 text-xs font-extrabold active:scale-[0.95] transition-all"
+            className="h-12 lg:h-[52px] rounded-xl bg-stone-200/80 hover:bg-stone-300 text-stone-800 text-xs font-extrabold active:scale-[0.95] transition-all touch-manipulation cursor-pointer"
           >
             Canc
           </button>
@@ -332,14 +332,14 @@ export const InlinePriceKeypad: React.FC<InlinePriceKeypadProps> = ({
           <button
             type="button"
             onClick={() => handleKey('0')}
-            className="h-11 lg:h-12 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-900 text-[30px] lg:text-[36px] font-black leading-none font-mono-num flex items-center justify-center active:scale-[0.95] transition-all"
+            className="h-12 lg:h-[52px] rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-900 text-[30px] lg:text-[36px] font-black leading-none font-mono-num flex items-center justify-center active:scale-[0.95] transition-all touch-manipulation cursor-pointer"
           >
             0
           </button>
           <button
             type="button"
             onClick={() => handleKey(',')}
-            className="h-11 lg:h-12 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-900 text-[30px] lg:text-[36px] font-black leading-none font-mono-num flex items-center justify-center active:scale-[0.95] transition-all"
+            className="h-12 lg:h-[52px] rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-900 text-[30px] lg:text-[36px] font-black leading-none font-mono-num flex items-center justify-center active:scale-[0.95] transition-all touch-manipulation cursor-pointer"
           >
             ,
           </button>
@@ -347,7 +347,7 @@ export const InlinePriceKeypad: React.FC<InlinePriceKeypadProps> = ({
             type="button"
             onClick={handleSubmit}
             disabled={unitPrice <= 0}
-            className="col-span-2 h-11 lg:h-12 rounded-lg bg-orange-700 hover:bg-orange-800 disabled:bg-stone-300 disabled:text-stone-500 text-white text-sm font-extrabold active:scale-[0.97] transition-all px-2 truncate"
+            className="col-span-2 h-12 lg:h-[52px] rounded-xl bg-orange-700 hover:bg-orange-800 disabled:bg-stone-300 disabled:text-stone-500 text-white text-sm font-extrabold active:scale-[0.97] transition-all px-2 truncate touch-manipulation cursor-pointer"
           >
             + {unitPrice > 0 ? formatCurrency(lineTotal) : 'Aggiungi'}
           </button>

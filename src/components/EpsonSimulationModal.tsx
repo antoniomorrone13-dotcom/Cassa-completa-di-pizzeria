@@ -8,8 +8,13 @@ import {
   FileCode2,
   Printer,
   Settings2,
+  Ticket,
   X,
 } from 'lucide-react';
+import {
+  mapVatRateToCustomQ3xDepartment,
+  resolveCustomQ3xPaymentParams,
+} from '../services/customQ3xRtService';
 import {
   resolveEpsonPaymentTagParams,
   resolveEpsonVentilationDepartment,
@@ -64,8 +69,14 @@ export const EpsonSimulationModal: React.FC<EpsonSimulationModalProps> = ({
 
   if (!isOpen) return null;
 
-  const paymentMeta = resolveEpsonPaymentTagParams(receipt.paymentMethod);
+  const isCustomDriver = epsonSettings.activeDriver === 'custom-q3x-rt';
+  const paymentMeta = isCustomDriver
+    ? resolveCustomQ3xPaymentParams(receipt.paymentMethod)
+    : resolveEpsonPaymentTagParams(receipt.paymentMethod);
   const fixedVentDept = resolveEpsonVentilationDepartment(epsonSettings);
+  const activeOperator = isCustomDriver
+    ? epsonSettings.customQ3x.operator
+    : epsonSettings.operator;
 
   const handleCopyXml = async () => {
     try {
@@ -98,7 +109,7 @@ export const EpsonSimulationModal: React.FC<EpsonSimulationModalProps> = ({
                 Anteprima Scontrino (Simulazione Offline)
               </h2>
               <p className="text-xs text-stone-500">
-                Nessuna chiamata di rete inviata · Operatore {epsonSettings.operator}
+                {isCustomDriver ? 'Custom Q3X-F RT' : 'Epson RT'} · Nessuna chiamata di rete inviata · Operatore {activeOperator}
               </p>
             </div>
           </div>
@@ -120,7 +131,9 @@ export const EpsonSimulationModal: React.FC<EpsonSimulationModalProps> = ({
             {/* Test Banner */}
             <div className="mb-3 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-center font-sans">
               <span className="text-[11px] font-extrabold uppercase tracking-wider text-amber-900">
-                DOCUMENTO DI PROVA — SIMULAZIONE EPSON RT
+                {isCustomDriver
+                  ? 'DOCUMENTO DI PROVA — SIMULAZIONE CUSTOM Q3X-F RT'
+                  : 'DOCUMENTO DI PROVA — SIMULAZIONE EPSON RT'}
               </span>
             </div>
 
@@ -139,7 +152,7 @@ export const EpsonSimulationModal: React.FC<EpsonSimulationModalProps> = ({
               )}
               <p className="text-[11px] font-bold pt-1 text-stone-900">
                 SCONTRINO #{String(receipt.progressiveNumber).padStart(3, '0')} · OP.{' '}
-                {epsonSettings.operator}
+                {activeOperator}
               </p>
               <p className="text-[11px] text-stone-500">
                 {new Date(receipt.timestamp).toLocaleString('it-IT', {
@@ -150,6 +163,12 @@ export const EpsonSimulationModal: React.FC<EpsonSimulationModalProps> = ({
                   minute: '2-digit',
                 })}
               </p>
+              {receipt.codiceLotteria && (
+                <p className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-orange-50 border border-orange-200 text-[11px] font-extrabold text-orange-900">
+                  <Ticket className="w-3 h-3" />
+                  <span>LOTTERIA: {receipt.codiceLotteria}</span>
+                </p>
+              )}
             </div>
 
             {/* Receipt Line Items */}
@@ -160,6 +179,9 @@ export const EpsonSimulationModal: React.FC<EpsonSimulationModalProps> = ({
                   item.unitPrice,
                   item.quantityOrGrams
                 );
+                const deptNum = isCustomDriver
+                  ? mapVatRateToCustomQ3xDepartment(item.vatRate)
+                  : fixedVentDept;
                 return (
                   <div key={item.lineId} className="space-y-0.5">
                     <div className="flex items-start justify-between gap-2">
@@ -175,7 +197,10 @@ export const EpsonSimulationModal: React.FC<EpsonSimulationModalProps> = ({
                         {formatWeightOrQty(item.unit, item.quantityOrGrams)} ×{' '}
                         {formatCurrency(item.unitPrice)}/{item.unit}
                       </span>
-                      <span>Rep. {fixedVentDept} · Ventilazione IVA</span>
+                      <span>
+                        Rep. {deptNum} ·{' '}
+                        {isCustomDriver ? `IVA ${item.vatRate}%` : 'Ventilazione IVA'}
+                      </span>
                     </div>
                   </div>
                 );

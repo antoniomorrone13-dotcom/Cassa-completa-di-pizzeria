@@ -8,16 +8,23 @@ import {
 } from '../types/pos';
 import { calculateLineTotal, roundCurrency } from '../utils/posCalculations';
 
+import {
+  DEFAULT_CUSTOM_Q3X_SETTINGS,
+  normalizeCustomQ3xSettings,
+} from './customQ3xRtService';
+
 export const EPSON_FISCAL_SETTINGS_STORAGE_KEY = 'morrone_epson_fiscal_settings_v1';
 
 export const DEFAULT_EPSON_VENTILATION_DEPARTMENT = 1;
 
 export const DEFAULT_EPSON_FISCAL_SETTINGS: EpsonFiscalSettings = {
+  activeDriver: 'custom-q3x-rt',
   workMode: 'simulation',
   ipAddress: '192.168.16.103',
   protocol: 'http',
   operator: '1',
   vatVentilationDepartment: DEFAULT_EPSON_VENTILATION_DEPARTMENT,
+  customQ3x: { ...DEFAULT_CUSTOM_Q3X_SETTINGS },
 };
 
 function sanitizeDepartmentNumber(value: unknown, fallback: number): number {
@@ -30,12 +37,18 @@ function sanitizeDepartmentNumber(value: unknown, fallback: number): number {
 
 export function loadEpsonFiscalSettings(): EpsonFiscalSettings {
   if (typeof window === 'undefined') {
-    return { ...DEFAULT_EPSON_FISCAL_SETTINGS };
+    return {
+      ...DEFAULT_EPSON_FISCAL_SETTINGS,
+      customQ3x: { ...DEFAULT_CUSTOM_Q3X_SETTINGS },
+    };
   }
   try {
     const raw = window.localStorage.getItem(EPSON_FISCAL_SETTINGS_STORAGE_KEY);
     if (!raw) {
-      return { ...DEFAULT_EPSON_FISCAL_SETTINGS };
+      return {
+        ...DEFAULT_EPSON_FISCAL_SETTINGS,
+        customQ3x: { ...DEFAULT_CUSTOM_Q3X_SETTINGS },
+      };
     }
     const parsed = JSON.parse(raw) as Partial<EpsonFiscalSettings>;
     const workMode: EpsonWorkMode =
@@ -52,6 +65,8 @@ export function loadEpsonFiscalSettings(): EpsonFiscalSettings {
         : DEFAULT_EPSON_FISCAL_SETTINGS.operator;
 
     return {
+      activeDriver:
+        parsed.activeDriver === 'epson-rt' ? 'epson-rt' : 'custom-q3x-rt',
       workMode,
       ipAddress,
       protocol,
@@ -60,17 +75,25 @@ export function loadEpsonFiscalSettings(): EpsonFiscalSettings {
         parsed.vatVentilationDepartment,
         DEFAULT_EPSON_VENTILATION_DEPARTMENT
       ),
+      customQ3x: normalizeCustomQ3xSettings(parsed.customQ3x, workMode),
     };
   } catch {
-    return { ...DEFAULT_EPSON_FISCAL_SETTINGS };
+    return {
+      ...DEFAULT_EPSON_FISCAL_SETTINGS,
+      customQ3x: { ...DEFAULT_CUSTOM_Q3X_SETTINGS },
+    };
   }
 }
 
 export function saveEpsonFiscalSettings(
   settings: EpsonFiscalSettings
 ): EpsonFiscalSettings {
+  const workMode: EpsonWorkMode =
+    settings.workMode === 'real' ? 'real' : 'simulation';
   const normalized: EpsonFiscalSettings = {
-    workMode: settings.workMode === 'real' ? 'real' : 'simulation',
+    activeDriver:
+      settings.activeDriver === 'epson-rt' ? 'epson-rt' : 'custom-q3x-rt',
+    workMode,
     ipAddress: settings.ipAddress.trim() || DEFAULT_EPSON_FISCAL_SETTINGS.ipAddress,
     protocol: settings.protocol === 'https' ? 'https' : 'http',
     operator: settings.operator.trim() || DEFAULT_EPSON_FISCAL_SETTINGS.operator,
@@ -78,6 +101,7 @@ export function saveEpsonFiscalSettings(
       settings.vatVentilationDepartment,
       DEFAULT_EPSON_VENTILATION_DEPARTMENT
     ),
+    customQ3x: normalizeCustomQ3xSettings(settings.customQ3x, workMode),
   };
 
   if (typeof window !== 'undefined') {

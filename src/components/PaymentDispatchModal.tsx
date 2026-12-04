@@ -12,6 +12,12 @@ import {
   X,
 } from 'lucide-react';
 import {
+  CustomQ3xDispatchResult,
+  buildCustomQ3xEndpoint,
+  buildCustomQ3xFiscalReceiptXml,
+  sendCustomQ3xXml,
+} from '../services/customQ3xRtService';
+import {
   buildEpsonFiscalEndpoint,
   buildEpsonFiscalReceiptXml,
   EpsonPrintDispatchResult,
@@ -62,19 +68,34 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
   const [posMessage, setPosMessage] = useState<string>('');
   const [rtStatus, setRtStatus] = useState<StepStatus>('idle');
   const [rtMessage, setRtMessage] = useState<string>('');
-  const [rtDispatchResult, setRtDispatchResult] =
-    useState<EpsonPrintDispatchResult | null>(null);
+  const [rtDispatchResult, setRtDispatchResult] = useState<
+    EpsonPrintDispatchResult | CustomQ3xDispatchResult | null
+  >(null);
   const [showDebugXml, setShowDebugXml] = useState<boolean>(false);
   const cancelledRef = useRef(false);
 
-  const isSimulationMode = epsonSettings.workMode === 'simulation';
+  const isCustomDriver = epsonSettings.activeDriver === 'custom-q3x-rt';
+  const isSimulationMode = isCustomDriver
+    ? epsonSettings.customQ3x.workMode === 'simulation'
+    : epsonSettings.workMode === 'simulation';
+
   const isCardPayment =
     job?.paymentMethod === 'Carta / POS' || job?.paymentMethod === 'Carta di Credito';
 
   const generatedFiscalXml = useMemo(() => {
     if (!job) return '';
-    return buildEpsonFiscalReceiptXml(job.receiptDraft, epsonSettings);
-  }, [job, epsonSettings]);
+    return isCustomDriver
+      ? buildCustomQ3xFiscalReceiptXml(job.receiptDraft, epsonSettings.customQ3x)
+      : buildEpsonFiscalReceiptXml(job.receiptDraft, epsonSettings);
+  }, [job, epsonSettings, isCustomDriver]);
+
+  const activeRtEndpoint = isCustomDriver
+    ? buildCustomQ3xEndpoint(epsonSettings.customQ3x.ipAddress)
+    : buildEpsonFiscalEndpoint(epsonSettings);
+
+  const activeRtIp = isCustomDriver
+    ? epsonSettings.customQ3x.ipAddress
+    : epsonSettings.ipAddress;
 
   const runRtStep = async (receipt: Receipt, posApproved: boolean) => {
     if (
@@ -85,15 +106,26 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
       return;
     }
 
-    const endpoint = buildEpsonFiscalEndpoint(epsonSettings);
-    const xmlPayload = buildEpsonFiscalReceiptXml(receipt, epsonSettings);
+    const endpoint = isCustomDriver
+      ? buildCustomQ3xEndpoint(epsonSettings.customQ3x.ipAddress)
+      : buildEpsonFiscalEndpoint(epsonSettings);
+    const xmlPayload = isCustomDriver
+      ? buildCustomQ3xFiscalReceiptXml(receipt, epsonSettings.customQ3x)
+      : buildEpsonFiscalReceiptXml(receipt, epsonSettings);
 
     setRtStatus('running');
     setRtDispatchResult(null);
     setShowDebugXml(false);
-    setRtMessage(`Invio XML fiscale Epson a ${endpoint}...`);
+    setRtMessage(
+      isCustomDriver
+        ? `Invio XML Custom Q3X-F RT a ${endpoint}...`
+        : `Invio XML fiscale Epson a ${endpoint}...`
+    );
 
-    const res = await sendEpsonFiscalXml(xmlPayload, epsonSettings);
+    const res = isCustomDriver
+      ? await sendCustomQ3xXml(xmlPayload, epsonSettings.customQ3x)
+      : await sendEpsonFiscalXml(xmlPayload, epsonSettings);
+
     if (cancelledRef.current) return;
 
     setRtDispatchResult(res);
@@ -129,8 +161,8 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
         ? connections.posCreditCard
         : connections.posBancomat;
 
-    // If external POS terminal bridge is not enabled, proceed straight to Epson RT
-    // with paymentType="1" (PAGAMENTO ELETTRONICO).
+    // If external POS terminal bridge is not enabled, proceed straight to RT
+    // with electronic paymentType ("2" for Custom Q3X-F, "1" for Epson).
     if (!activePos.enabled) {
       setPosStatus('skipped');
       await runRtStep(currentJob.receiptDraft, true);
@@ -181,7 +213,7 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
     setRtDispatchResult(null);
     setShowDebugXml(false);
 
-    if (epsonSettings.workMode === 'simulation') {
+    if (isSimulationMode) {
       return () => {
         cancelledRef.current = true;
       };
@@ -193,7 +225,7 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
       cancelledRef.current = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [job, epsonSettings.workMode]);
+  }, [job, isSimulationMode, epsonSettings.activeDriver]);
 
   if (!job) return null;
 
@@ -253,11 +285,13 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
             </div>
             <div>
               <h2 id="dispatch-modal-title" className="text-lg font-bold text-stone-900">
-                Stampa Fiscale Epson (Rete)
+                {isCustomDriver
+                  ? 'Stampa Fiscale Custom Q3X-F RT (LAN)'
+                  : 'Stampa Fiscale Epson (Rete)'}
               </h2>
               <p className="text-xs text-stone-500 font-mono-num">
                 {job.paymentMethod} · {formatCurrency(job.receiptDraft.totalGross)} ·{' '}
-                {epsonSettings.protocol}://{epsonSettings.ipAddress}
+                {activeRtEndpoint}
               </p>
             </div>
           </div>
@@ -303,6 +337,8 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
                 <p className="text-sm font-extrabold">
                   {posStatus === 'error'
                     ? 'Errore terminale pagamento POS'
+                    : isCustomDriver
+                    ? 'Errore invio alla stampante Custom Q3X-F RT'
                     : 'Errore invio alla stampante fiscale Epson'}
                 </p>
                 <p className="text-xs text-red-800 mt-0.5 break-words">
@@ -372,7 +408,9 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
             </div>
             <div className="min-w-0 flex-1">
               <p className="text-sm font-bold text-stone-900">
-                Registratore Telematico Epson ({epsonSettings.ipAddress})
+                {isCustomDriver
+                  ? `Custom Q3X-F RT (${activeRtIp})`
+                  : `Registratore Telematico Epson (${activeRtIp})`}
               </p>
               <p className="text-xs text-stone-600 mt-0.5 break-words">
                 {rtMessage ||
@@ -394,7 +432,7 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
               >
                 <span className="inline-flex items-center gap-1.5">
                   <FileCode2 className="w-4 h-4 text-orange-700" />
-                  <span>Visualizza XML Generato e Risposta Epson</span>
+                  <span>Visualizza XML Generato e Risposta RT</span>
                 </span>
                 {showDebugXml ? (
                   <ChevronUp className="w-4 h-4 text-stone-500" />
@@ -444,7 +482,11 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
                     className="w-full h-12 px-4 rounded-xl bg-orange-700 hover:bg-orange-800 text-white text-sm font-bold flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer"
                   >
                     <RefreshCw className="w-4 h-4" />
-                    <span>Riprova Invio a Stampante Epson</span>
+                    <span>
+                      {isCustomDriver
+                        ? 'Riprova Invio a Custom Q3X-F RT'
+                        : 'Riprova Invio a Stampante Epson'}
+                    </span>
                   </button>
                   {posStatus !== 'error' && (
                     <button
