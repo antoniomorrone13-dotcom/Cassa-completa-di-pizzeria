@@ -333,10 +333,14 @@ export function buildCustomQ3xClosureSummarySlipXml(
     `Scontrini validi: ${summary.receiptsCount ?? 0}`,
     `Scontrini annullati: ${voidedCount}`,
     `Totale Annullamenti: ${formatCurrency(voidedTotal)}`,
-    '--------------------------------',
-    `Contanti: ${formatCurrency(cashTotal)}`,
-    `POS / Carte: ${formatCurrency(cardTotal)}`,
-    `TOTALE CORRISPETTIVI: ${formatCurrency(totalGross)}`,
+    ...(summary.includeMonetaryTotals !== false
+      ? [
+          '--------------------------------',
+          `Contanti: ${formatCurrency(cashTotal)}`,
+          `POS / Carte: ${formatCurrency(cardTotal)}`,
+          `TOTALE CORRISPETTIVI: ${formatCurrency(totalGross)}`,
+        ]
+      : []),
     '--------------------------------',
     'AGENZIA DELLE ENTRATE:',
     adEStatusLine,

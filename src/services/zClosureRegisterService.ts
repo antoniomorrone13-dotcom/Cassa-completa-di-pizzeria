@@ -5,7 +5,7 @@ import {
   ZClosureRecord,
   ZClosureSource,
 } from '../types/pos';
-import { formatCurrency, getLocalDateKey, roundCurrency } from '../utils/posCalculations';
+import { getLocalDateKey, roundCurrency } from '../utils/posCalculations';
 import {
   CustomQ3xDispatchResult,
   buildCustomQ3xClosureSummarySlipXml,
@@ -25,6 +25,7 @@ import {
 } from './epsonFiscalService';
 
 export const Z_CLOSURE_REGISTER_STORAGE_KEY = 'morrone_registro_chiusure_z_v1';
+export const Z_REGISTER_RESET_KEY = 'morrone_z_register_cleared_v2';
 export const Z_REGISTER_UPDATED_EVENT = 'morrone-z-register-updated';
 export const UNSENT_Z_SLIP_EVENT = 'morrone-unsent-z-slip';
 
@@ -44,8 +45,23 @@ function emitRegisterUpdated(): void {
   }
 }
 
+function ensureOneTimeRegisterReset(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (window.localStorage.getItem(Z_REGISTER_RESET_KEY) !== '1') {
+      window.localStorage.removeItem(Z_CLOSURE_REGISTER_STORAGE_KEY);
+      window.localStorage.setItem(Z_REGISTER_RESET_KEY, '1');
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+ensureOneTimeRegisterReset();
+
 export function loadZClosureRegister(): ZClosureRecord[] {
   if (typeof window === 'undefined') return [];
+  ensureOneTimeRegisterReset();
   try {
     const raw = window.localStorage.getItem(Z_CLOSURE_REGISTER_STORAGE_KEY);
     if (!raw) return [];
@@ -76,6 +92,19 @@ export function saveZClosureRegister(records: ZClosureRecord[]): ZClosureRecord[
     }
   }
   return sorted;
+}
+
+export function clearZClosureRegister(): ZClosureRecord[] {
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(Z_CLOSURE_REGISTER_STORAGE_KEY);
+      window.localStorage.setItem(Z_REGISTER_RESET_KEY, '1');
+      emitRegisterUpdated();
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+  return [];
 }
 
 export function getUnsentZClosures(records?: ZClosureRecord[]): ZClosureRecord[] {
@@ -135,6 +164,18 @@ export function markAllUnsentZClosuresSent(message?: string): {
   return { updatedCount, sentAt, allRecords };
 }
 
+function formatBusinessDayIt(businessDay: string, fallbackTimestamp: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(businessDay.trim());
+  if (match) {
+    return `${match[3]}/${match[2]}/${match[1]}`;
+  }
+  return new Date(fallbackTimestamp).toLocaleDateString('it-IT', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+}
+
 export function buildUnsentZClosuresSlipLines(
   unsentRecords: ZClosureRecord[],
   storeSettings?: StoreSettings
@@ -152,14 +193,13 @@ export function buildUnsentZClosuresSlipLines(
   });
 
   const sortedAsc = [...unsentRecords].sort((a, b) => a.zNumber - b.zNumber);
-  const detailLines = sortedAsc.slice(-10).map((r) => {
-    const dt = new Date(r.timestamp).toLocaleDateString('it-IT', {
-      day: '2-digit',
-      month: '2-digit',
-      year: '2-digit',
+  const detailLines = sortedAsc.map((r) => {
+    const dayStr = formatBusinessDayIt(r.businessDay, r.timestamp);
+    const timeStr = new Date(r.timestamp).toLocaleTimeString('it-IT', {
+      hour: '2-digit',
+      minute: '2-digit',
     });
-    const tot = formatCurrency(r.totalGross).replace('€', 'EUR');
-    return `Z#${String(r.zNumber).padStart(3, '0')} ${dt} ${tot}`;
+    return `Z#${String(r.zNumber).padStart(3, '0')} ${dayStr} ${timeStr}`;
   });
 
   return [
@@ -172,9 +212,6 @@ export function buildUnsentZClosuresSlipLines(
     `Data stampa: ${nowStr}`,
     '--------------------------------',
     ...(detailLines.length > 0 ? detailLines : ['Nessuna chiusura in sospeso']),
-    ...(sortedAsc.length > 10
-      ? [`(+ altre ${sortedAsc.length - 10} chiusure precedenti)`]
-      : []),
     '--------------------------------',
     'Inviare i corrispettivi su RT',
     'per azzerare il conteggio.',
@@ -336,14 +373,22 @@ export async function executeAndRegisterZClosure(params: {
     ? 0
     : getUnsentZClosures().length + 1;
 
+  const includeMonetaryTotals =
+    defaultSource === 'chiusura-cassa' || defaultSource === 'overdue-2am';
+
   const closureSummary: ClosureXmlSummary = {
     businessDay,
     receiptsCount,
     voidedCount,
     voidedTotal: roundedVoidedTotal,
-    totalGross: roundCurrency(totalGross),
-    cashTotal: roundCurrency(cashTotal),
-    cardTotal: roundCurrency(cardTotal),
+    includeMonetaryTotals,
+    ...(includeMonetaryTotals
+      ? {
+          totalGross: roundCurrency(totalGross),
+          cashTotal: roundCurrency(cashTotal),
+          cardTotal: roundCurrency(cardTotal),
+        }
+      : {}),
     adEStatus: isSentToAdE ? 'inviata' : 'non_inviata',
     adESentAt: isSentToAdE ? nowIso : undefined,
     adEMessage,
@@ -386,9 +431,6 @@ export async function executeAndRegisterZClosure(params: {
     receiptsCount,
     voidedCount,
     voidedTotal: roundedVoidedTotal,
-    totalGross: roundCurrency(totalGross),
-    cashTotal: roundCurrency(cashTotal),
-    cardTotal: roundCurrency(cardTotal),
     adEStatus: isSentToAdE ? 'inviata' : 'non_inviata',
     adESentAt: isSentToAdE ? nowIso : undefined,
     adEMessage,

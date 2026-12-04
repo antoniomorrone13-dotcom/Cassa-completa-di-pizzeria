@@ -287,6 +287,7 @@ export interface ClosureXmlSummary {
   receiptsCount?: number;
   voidedCount?: number;
   voidedTotal?: number;
+  includeMonetaryTotals?: boolean;
   totalGross?: number;
   cashTotal?: number;
   cardTotal?: number;
@@ -307,9 +308,9 @@ export interface ZClosureRecord {
   receiptsCount: number;
   voidedCount: number;
   voidedTotal?: number;
-  totalGross: number;
-  cashTotal: number;
-  cardTotal: number;
+  totalGross?: number;
+  cashTotal?: number;
+  cardTotal?: number;
   adEStatus: ZClosureAdEStatus;
   adESentAt?: string;
   adEMessage: string;

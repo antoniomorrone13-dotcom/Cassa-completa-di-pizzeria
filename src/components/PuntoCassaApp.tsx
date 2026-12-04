@@ -101,6 +101,7 @@ import {
   executeAndRegisterZClosure,
 } from '../services/zClosureRegisterService';
 import {
+  clearClosedCashSessionsInSupabase,
   closeCashSessionInSupabase,
   completeSaleInSupabase,
   convertOrderReceiptToLoadedComanda,
@@ -1274,6 +1275,26 @@ export function PuntoCassaApp({
     } catch (error) {
       setSupabaseError(
         formatSupabaseError(error, 'Impossibile chiudere la cassa su Supabase.')
+      );
+      throw error;
+    } finally {
+      setSessionActionPending(false);
+    }
+  };
+
+  const handleClearClosedSessions = async () => {
+    setSessionActionPending(true);
+    setSupabaseError(null);
+    try {
+      await clearClosedCashSessionsInSupabase();
+      setClosedSessions([]);
+      await refreshSupabaseData(true);
+    } catch (error) {
+      setSupabaseError(
+        formatSupabaseError(
+          error,
+          'Impossibile cancellare lo storico chiusure su Supabase.'
+        )
       );
       throw error;
     } finally {
@@ -2875,6 +2896,7 @@ export function PuntoCassaApp({
           onOpenMovementModal={() => setIsMovementModalOpen(true)}
           onOpenFatture={() => setActiveTab('fatture')}
           onCloseCashSession={handleCloseCashSession}
+          onClearClosedSessions={handleClearClosedSessions}
           onVoidReceipt={(id) => void handleVoidReceipt(id)}
           onInspectReceipt={(receipt) =>
             setActiveReceiptModal({ receipt, justCompleted: false })

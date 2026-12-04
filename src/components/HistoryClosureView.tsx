@@ -22,6 +22,7 @@ import {
   RefreshCw,
   RotateCcw,
   Send,
+  Trash2,
 } from 'lucide-react';
 import { CustomQ3xDispatchResult } from '../services/customQ3xRtService';
 import {
@@ -30,6 +31,7 @@ import {
 } from '../services/epsonFiscalService';
 import {
   Z_REGISTER_UPDATED_EVENT,
+  clearZClosureRegister,
   dispatchUnsentZClosuresSlip,
   executeAndRegisterZClosure,
   getUnsentZClosures,
@@ -71,6 +73,7 @@ interface HistoryClosureViewProps {
     totaleContantiContati: number,
     noteChiusura: string
   ) => Promise<void>;
+  onClearClosedSessions?: () => Promise<void>;
   onVoidReceipt: (receiptId: string) => void;
   onInspectReceipt: (receipt: Receipt) => void;
   onRefreshData?: () => void;
@@ -90,6 +93,7 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
   onOpenMovementModal,
   onOpenFatture,
   onCloseCashSession,
+  onClearClosedSessions,
   onVoidReceipt,
   onInspectReceipt,
   onRefreshData,
@@ -123,6 +127,10 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
   >('all');
   const [expandedZXmlId, setExpandedZXmlId] = useState<string | null>(null);
   const [confirmManualAdEReset, setConfirmManualAdEReset] = useState(false);
+  const [confirmClearZRegister, setConfirmClearZRegister] = useState(false);
+  const [confirmClearClosedSessions, setConfirmClearClosedSessions] =
+    useState(false);
+  const [clearingClosedSessions, setClearingClosedSessions] = useState(false);
   const [zRegisterNotice, setZRegisterNotice] = useState<{
     ok: boolean;
     text: string;
@@ -427,6 +435,32 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
         res.updatedCount === 1 ? 'chiusura Z segnata' : 'chiusure Z segnate'
       } come inviate all'Agenzia delle Entrate. Contatore azzerato a 0.`,
     });
+  };
+
+  const handleClearZRegister = () => {
+    const cleared = clearZClosureRegister();
+    setZRegister(cleared);
+    setExpandedZXmlId(null);
+    setConfirmClearZRegister(false);
+    setConfirmManualAdEReset(false);
+    setZRegisterNotice({
+      ok: true,
+      text: 'Registro delle Chiusure Z cancellato.',
+    });
+  };
+
+  const handleClearClosedSessions = async () => {
+    if (!onClearClosedSessions || clearingClosedSessions) return;
+    setClearingClosedSessions(true);
+    try {
+      await onClearClosedSessions();
+      setConfirmClearClosedSessions(false);
+      setLastClosedBanner('Storico chiusure passate cancellato.');
+    } catch {
+      // error displayed via sessionError prop
+    } finally {
+      setClearingClosedSessions(false);
+    }
   };
 
   const formattedDateLabel = new Date(`${selectedDate}T12:00:00`).toLocaleDateString('it-IT', {
@@ -1315,33 +1349,64 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-stone-100 rounded-xl">
-            {(
-              [
-                { id: 'all', label: `Tutte (${zRegister.length})` },
-                {
-                  id: 'non_inviata',
-                  label: `Non inviate AdE (${unsentZClosures.length})`,
-                },
-                {
-                  id: 'inviata',
-                  label: `Inviate AdE (${zRegister.length - unsentZClosures.length})`,
-                },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setZRegisterFilter(tab.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                  zRegisterFilter === tab.id
-                    ? 'bg-white text-stone-900 shadow-xs'
-                    : 'text-stone-600 hover:text-stone-900'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 p-1 bg-stone-100 rounded-xl">
+              {(
+                [
+                  { id: 'all', label: `Tutte (${zRegister.length})` },
+                  {
+                    id: 'non_inviata',
+                    label: `Non inviate AdE (${unsentZClosures.length})`,
+                  },
+                  {
+                    id: 'inviata',
+                    label: `Inviate AdE (${zRegister.length - unsentZClosures.length})`,
+                  },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setZRegisterFilter(tab.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    zRegisterFilter === tab.id
+                      ? 'bg-white text-stone-900 shadow-xs'
+                      : 'text-stone-600 hover:text-stone-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {zRegister.length > 0 &&
+              (confirmClearZRegister ? (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleClearZRegister}
+                    className="h-9 px-3 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    Conferma Cancella
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearZRegister(false)}
+                    className="h-9 px-2.5 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 text-xs font-bold text-stone-700 cursor-pointer"
+                  >
+                    Annulla
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearZRegister(true)}
+                  className="h-9 px-3 rounded-xl border border-red-200 bg-white hover:bg-red-50 text-red-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Cancella Registro</span>
+                </button>
+              ))}
           </div>
         </div>
 
@@ -1454,10 +1519,10 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
               <thead>
                 <tr className="border-b border-stone-200 bg-stone-50 text-[11px] font-bold text-stone-500 uppercase tracking-wider">
                   <th className="py-3 px-4">Chiusura Z</th>
-                  <th className="py-3 px-4">Data e Ora</th>
+                  <th className="py-3 px-4">Giornata Chiusura</th>
+                  <th className="py-3 px-4">Ora Registrazione</th>
                   <th className="py-3 px-4">Dispositivo / Modalità</th>
                   <th className="py-3 px-4 text-right">Scontrini</th>
-                  <th className="py-3 px-4 text-right">Totale Lordo</th>
                   <th className="py-3 px-4">Stato Agenzia Entrate</th>
                   <th className="py-3 px-4 text-right">Dettaglio</th>
                 </tr>
@@ -1466,6 +1531,16 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
                 {filteredZRegister.map((rec) => {
                   const isSent = rec.adEStatus === 'inviata';
                   const isXmlOpen = expandedZXmlId === rec.id;
+                  const dayParts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(
+                    (rec.businessDay || '').trim()
+                  );
+                  const businessDayIt = dayParts
+                    ? `${dayParts[3]}/${dayParts[2]}/${dayParts[1]}`
+                    : new Date(rec.timestamp).toLocaleDateString('it-IT', {
+                        day: '2-digit',
+                        month: '2-digit',
+                        year: 'numeric',
+                      });
                   const sourceLabel =
                     rec.source === 'custom-q3x-rt'
                       ? 'Custom Q3X-F RT'
@@ -1481,11 +1556,14 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
                         <td className="py-3.5 px-4 font-mono-num font-extrabold text-stone-900">
                           Z#{String(rec.zNumber).padStart(3, '0')}
                         </td>
-                        <td className="py-3.5 px-4 font-mono-num text-stone-700">
-                          <div>{formatDateTime(rec.timestamp)}</div>
-                          <div className="text-[11px] text-stone-400">
-                            Giornata {rec.businessDay}
+                        <td className="py-3.5 px-4 font-mono-num text-stone-900">
+                          <div className="font-extrabold">{businessDayIt}</div>
+                          <div className="text-[11px] font-sans text-stone-500">
+                            Singola chiusura giornaliera
                           </div>
+                        </td>
+                        <td className="py-3.5 px-4 font-mono-num text-stone-700">
+                          {formatDateTime(rec.timestamp)}
                         </td>
                         <td className="py-3.5 px-4 text-stone-700">
                           <div className="font-bold text-stone-900">{sourceLabel}</div>
@@ -1495,19 +1573,11 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
                         </td>
                         <td className="py-3.5 px-4 text-right font-mono-num text-stone-700">
                           <div>{rec.receiptsCount} validi</div>
-                          {(rec.voidedCount > 0 || (rec.voidedTotal ?? 0) > 0) && (
+                          {rec.voidedCount > 0 && (
                             <div className="text-[11px] text-red-700">
-                              {rec.voidedCount} ann. ({formatCurrency(rec.voidedTotal ?? 0)})
+                              {rec.voidedCount} annullati
                             </div>
                           )}
-                        </td>
-                        <td className="py-3.5 px-4 text-right font-mono-num">
-                          <div className="font-extrabold text-stone-900">
-                            {formatCurrency(rec.totalGross)}
-                          </div>
-                          <div className="text-[11px] text-stone-500">
-                            Cont. {formatCurrency(rec.cashTotal)} · POS {formatCurrency(rec.cardTotal)}
-                          </div>
                         </td>
                         <td className="py-3.5 px-4">
                           {isSent ? (
@@ -1572,7 +1642,7 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
 
       {/* Storico delle Chiusure Passate */}
       <section className="bg-white rounded-2xl border border-stone-200 overflow-hidden">
-        <div className="px-5 py-4 border-b border-stone-200 flex items-center justify-between gap-3">
+        <div className="px-5 py-4 border-b border-stone-200 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <History className="w-5 h-5 text-orange-700" />
             <div>
@@ -1584,6 +1654,41 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
               </p>
             </div>
           </div>
+
+          {onClearClosedSessions &&
+            closedSessions.length > 0 &&
+            (confirmClearClosedSessions ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={clearingClosedSessions}
+                  onClick={() => void handleClearClosedSessions()}
+                  className="h-9 px-3 rounded-xl bg-red-700 hover:bg-red-800 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {clearingClosedSessions && (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  )}
+                  <span>Conferma Cancella</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={clearingClosedSessions}
+                  onClick={() => setConfirmClearClosedSessions(false)}
+                  className="h-9 px-2.5 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 text-xs font-bold text-stone-700 cursor-pointer"
+                >
+                  Annulla
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmClearClosedSessions(true)}
+                className="h-9 px-3 rounded-xl border border-red-200 bg-white hover:bg-red-50 text-red-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Cancella Storico</span>
+              </button>
+            ))}
         </div>
 
         {closedSessions.length === 0 ? (

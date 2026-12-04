@@ -831,6 +831,60 @@ export async function closeCashSessionInSupabase(payload: {
   return mapRowToCashSession(data as SupabaseSessioneRow);
 }
 
+export async function clearClosedCashSessionsInSupabase(): Promise<void> {
+  const supabase = requireSupabaseClient();
+  const { data: closedRows, error: fetchError } = await supabase
+    .from('sessioni_cassa')
+    .select('id')
+    .eq('stato', 'chiusa');
+
+  if (fetchError) {
+    throw new Error(
+      formatSupabaseError(
+        fetchError,
+        'Impossibile leggere lo storico sessioni chiuse su Supabase.'
+      )
+    );
+  }
+
+  const closedIds = (closedRows || [])
+    .map((row) => (row as { id: string | number }).id)
+    .filter((id) => id !== null && id !== undefined);
+
+  if (closedIds.length === 0) {
+    return;
+  }
+
+  // Scollega i movimenti collegati alle sessioni chiuse per preservare tutti gli scontrini
+  const { error: unlinkError } = await supabase
+    .from('movimenti_cassa')
+    .update({ sessione_id: null })
+    .in('sessione_id', closedIds);
+
+  if (unlinkError) {
+    throw new Error(
+      formatSupabaseError(
+        unlinkError,
+        'Impossibile scollegare i movimenti delle sessioni chiuse.'
+      )
+    );
+  }
+
+  const { error: deleteError } = await supabase
+    .from('sessioni_cassa')
+    .delete()
+    .eq('stato', 'chiusa');
+
+  if (deleteError) {
+    throw new Error(
+      formatSupabaseError(
+        deleteError,
+        'Impossibile cancellare le chiusure passate da Supabase.'
+      )
+    );
+  }
+}
+
 function buildCompactReceiptMeta(
   receipt: Receipt,
   includeDetails: boolean = true
