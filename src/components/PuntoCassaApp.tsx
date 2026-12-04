@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowUpDown,
+  Ban,
   Calculator,
   Check,
   CheckCircle2,
@@ -20,7 +21,6 @@ import {
   Printer,
   Scale,
   Search,
-  Settings2,
   ShoppingBag,
   Trash2,
   Utensils,
@@ -59,6 +59,8 @@ import { ProductQuickEditModal } from './ProductQuickEditModal';
 import { ReceiptDetailModal } from './ReceiptDetailModal';
 import { RubricaClientiView } from './RubricaClientiView';
 import { SettingsView } from './SettingsView';
+import { UnsentZClosuresModal } from './UnsentZClosuresModal';
+import { VoidReceiptModal } from './VoidReceiptModal';
 import { WeightKeypadModal } from './WeightKeypadModal';
 import {
   CATEGORIES,
@@ -69,6 +71,8 @@ import { formatSupabaseError, supabase } from '../lib/supabase';
 import { computeActiveCashSessionSummary } from '../services/cashSessionStorage';
 import {
   buildCustomQ3xNonFiscalInvoiceSlipXml,
+  buildCustomQ3xVoidReceiptSlipXml,
+  buildCustomQ3xZReportXml,
   sendCustomQ3xXml,
 } from '../services/customQ3xRtService';
 import {
@@ -86,6 +90,11 @@ import {
 } from '../services/hardwareBridge';
 import { loadEpsonFiscalSettings } from '../services/epsonFiscalService';
 import { loadRubricaClienti } from '../services/rubricaClientiService';
+import {
+  UNSENT_Z_SLIP_EVENT,
+  UnsentZSlipPayload,
+  executeAndRegisterZClosure,
+} from '../services/zClosureRegisterService';
 import {
   closeCashSessionInSupabase,
   completeSaleInSupabase,
@@ -214,6 +223,9 @@ export function PuntoCassaApp({
     useState<boolean>(false);
   const [isImpostazioniCassaOpen, setIsImpostazioniCassaOpen] =
     useState<boolean>(false);
+  const [isVoidModalOpen, setIsVoidModalOpen] = useState<boolean>(false);
+  const [unsentZSlipPayload, setUnsentZSlipPayload] =
+    useState<UnsentZSlipPayload | null>(null);
   const [epsonSettings, setEpsonSettings] = useState<EpsonFiscalSettings>(() =>
     loadEpsonFiscalSettings()
   );
@@ -227,6 +239,19 @@ export function PuntoCassaApp({
   const [invoiceFlowMethod, setInvoiceFlowMethod] =
     useState<PaymentMethod | null>(null);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+
+  useEffect(() => {
+    const handleUnsentSlip = (ev: Event) => {
+      const detail = (ev as CustomEvent<UnsentZSlipPayload>).detail;
+      if (detail) {
+        setUnsentZSlipPayload(detail);
+      }
+    };
+    window.addEventListener(UNSENT_Z_SLIP_EVENT, handleUnsentSlip);
+    return () => {
+      window.removeEventListener(UNSENT_Z_SLIP_EVENT, handleUnsentSlip);
+    };
+  }, []);
 
   useEffect(() => {
     if (!epsonSuccessToast) return;
@@ -731,7 +756,9 @@ export function PuntoCassaApp({
       isOverdueClosureNeeded ||
       shouldForceOpenModal ||
       isMovementModalOpen ||
-      isImpostazioniCassaOpen
+      isImpostazioniCassaOpen ||
+      isVoidModalOpen ||
+      Boolean(unsentZSlipPayload)
   );
 
   const todayKey = getLocalDateKey();
@@ -1244,24 +1271,25 @@ export function PuntoCassaApp({
     setSessionActionPending(true);
     setSupabaseError(null);
     try {
+      const openDate = new Date(activeCashSession.session.aperturaOra);
+      const openBusinessDay = getPosBusinessDayKey(openDate);
+      const openMs = openDate.getTime();
+      const dayReceipts = receipts.filter(
+        (r) =>
+          new Date(r.timestamp).getTime() >= openMs ||
+          getPosBusinessDayKey(new Date(r.timestamp)) === openBusinessDay
+      );
+      const valid = dayReceipts.filter((r) => r.status === 'completed');
+      const voided = dayReceipts.filter((r) => r.status === 'voided');
+      const totalGross = Math.max(
+        roundCurrency(valid.reduce((s, r) => s + r.totalGross, 0)),
+        roundCurrency(
+          activeCashSession.venditeContanti + activeCashSession.totaleCarta
+        )
+      );
+
       let rtResult: DispatchResult | undefined;
       if (sendRt && activeConnections.rt.enabled) {
-        const openDate = new Date(activeCashSession.session.aperturaOra);
-        const openBusinessDay = getPosBusinessDayKey(openDate);
-        const openMs = openDate.getTime();
-        const dayReceipts = receipts.filter(
-          (r) =>
-            new Date(r.timestamp).getTime() >= openMs ||
-            getPosBusinessDayKey(new Date(r.timestamp)) === openBusinessDay
-        );
-        const valid = dayReceipts.filter((r) => r.status === 'completed');
-        const voided = dayReceipts.filter((r) => r.status === 'voided');
-        const totalGross = Math.max(
-          roundCurrency(valid.reduce((s, r) => s + r.totalGross, 0)),
-          roundCurrency(
-            activeCashSession.venditeContanti + activeCashSession.totaleCarta
-          )
-        );
         rtResult = await sendCorrispettiviClosureToRt(
           activeConnections.rt,
           {
@@ -1293,15 +1321,46 @@ export function PuntoCassaApp({
         totaleCarta: activeCashSession.totaleCarta,
         noteChiusura: notes,
       });
+
+      const preExecutedDispatch =
+        rtResult?.ok &&
+        activeConnections.rt.enabled &&
+        activeConnections.rt.protocol !== 'system-print'
+          ? {
+              ok: true,
+              simulated: false,
+              endpointUrl: activeConnections.rt.endpointUrl,
+              xmlSent: buildCustomQ3xZReportXml(),
+              message: rtResult.message,
+            }
+          : null;
+
+      const zOutcome = await executeAndRegisterZClosure({
+        rtSettings: epsonSettings,
+        storeSettings,
+        source: 'overdue-2am',
+        businessDay: openBusinessDay,
+        receiptsCount: valid.length,
+        voidedCount: voided.length,
+        totalGross,
+        cashTotal: activeCashSession.venditeContanti,
+        cardTotal: activeCashSession.totaleCarta,
+        preExecutedDispatch,
+        skipRtCall: !sendRt,
+        emitSlipModalOnUnsent: true,
+      });
+
       setOpenSession(null);
       setClosedSessions((prev) => [closedRecord, ...prev]);
       await refreshSupabaseData(true);
       return {
         closed: true,
         rtResult: rtResult ?? {
-          ok: true,
+          ok: zOutcome.record.adEStatus === 'inviata',
           message:
-            'Sessione chiusa correttamente. Ricorda di completare la trasmissione corrispettivi sul registratore di cassa.',
+            zOutcome.record.adEStatus === 'inviata'
+              ? 'Sessione chiusa e corrispettivi trasmessi al Registratore Telematico.'
+              : `Sessione chiusa senza trasmissione telematica all'Agenzia delle Entrate (chiusure non inviate: ${zOutcome.unsentCount}). Scontrino avviso generato.`,
         },
       };
     } catch (error) {
@@ -1521,7 +1580,7 @@ export function PuntoCassaApp({
     }
   };
 
-  // Void receipt from history (inserts compensating uscita and restores giacenza on Supabase)
+  // Void receipt from Cassa, detail modal, or history (inserts compensating uscita and restores giacenza on Supabase)
   const handleVoidReceipt = async (receiptId: string) => {
     const target = receipts.find((r) => r.id === receiptId);
     if (!target || target.status === 'voided') return;
@@ -1532,6 +1591,41 @@ export function PuntoCassaApp({
         knownProductIds,
         activeCashSession?.session.id ?? null
       );
+
+      let voidSlipNotice = '';
+      if (
+        epsonSettings.activeDriver === 'custom-q3x-rt' &&
+        epsonSettings.customQ3x.workMode === 'real'
+      ) {
+        const voidXml = buildCustomQ3xVoidReceiptSlipXml(
+          target,
+          storeSettings,
+          epsonSettings.customQ3x.operator
+        );
+        const res = await sendCustomQ3xXml(voidXml, epsonSettings.customQ3x);
+        if (res.ok) {
+          voidSlipNotice = ' · Promemoria annullo stampato su Custom Q3X-F RT.';
+        }
+      }
+
+      setActiveReceiptModal((prev) =>
+        prev && prev.receipt.id === receiptId
+          ? {
+              ...prev,
+              receipt: {
+                ...prev.receipt,
+                status: 'voided',
+                voidedAt: new Date().toISOString(),
+              },
+            }
+          : prev
+      );
+      setEpsonSuccessToast(
+        `Scontrino #${String(target.progressiveNumber).padStart(
+          3,
+          '0'
+        )} annullato (${formatCurrency(target.totalGross)})${voidSlipNotice}`
+      );
       await refreshSupabaseData(true);
     } catch (error) {
       setSupabaseError(
@@ -1540,6 +1634,7 @@ export function PuntoCassaApp({
           "Impossibile registrare l'annullo su Supabase."
         )
       );
+      throw error;
     }
   };
 
@@ -1798,12 +1893,21 @@ export function PuntoCassaApp({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setIsVoidModalOpen(true)}
+            title="Annulla uno scontrino emesso o lo scontrino attivo"
+            className="h-9 px-2.5 rounded-lg border border-red-200 bg-red-50/70 hover:bg-red-100 text-red-700 text-xs font-extrabold inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Ban className="w-3.5 h-3.5 shrink-0" />
+            <span>Annulla Scontrino</span>
+          </button>
           {cart.length > 0 && (
             <button
               type="button"
               onClick={handleClearCart}
-              className="h-9 px-3 rounded-lg border border-stone-200 hover:bg-red-50 hover:border-red-200 text-stone-600 hover:text-red-700 text-xs font-bold transition-colors whitespace-nowrap shrink-0"
+              className="h-9 px-2.5 rounded-lg border border-stone-200 hover:bg-red-50 hover:border-red-200 text-stone-600 hover:text-red-700 text-xs font-bold transition-colors whitespace-nowrap shrink-0"
             >
               Svuota
             </button>
@@ -2229,18 +2333,8 @@ export function PuntoCassaApp({
           </button>
         </nav>
 
-        {/* Zone 3: Impostazioni Cassa + Drawer Movement + Today's Total + Fullscreen */}
+        {/* Zone 3: Drawer Movement + Today's Total + Fullscreen */}
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setIsImpostazioniCassaOpen(true)}
-            title="Impostazioni Cassa — Stampante Fiscale Custom Q3X-F RT"
-            className="h-10 px-2.5 sm:px-3 rounded-xl border border-stone-200 bg-white hover:bg-stone-100 text-xs font-bold text-stone-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-[0.98] transition-all cursor-pointer"
-          >
-            <Settings2 className="w-4 h-4 text-orange-700 shrink-0" />
-            <span className="hidden sm:inline">Custom Q3X-F RT</span>
-            <span className="sm:hidden">Q3X-F RT</span>
-          </button>
           {activeCashSession && (
             <button
               type="button"
@@ -2753,6 +2847,7 @@ export function PuntoCassaApp({
           onSeedDefaults={handleSeedDefaultProducts}
           onSyncPizzeriaFromListino={handleSyncPizzeriaFolder}
           onUpdateStoreSettings={setStoreSettings}
+          onOpenImpostazioniCassa={() => setIsImpostazioniCassaOpen(true)}
           onImportBackup={(data) => {
             if (data.storeSettings) {
               setStoreSettings({
@@ -2859,6 +2954,7 @@ export function PuntoCassaApp({
         receipt={activeReceiptModal?.receipt || null}
         storeSettings={storeSettings}
         justCompleted={activeReceiptModal?.justCompleted}
+        onVoidReceipt={(receipt) => handleVoidReceipt(receipt.id)}
         onClose={() => setActiveReceiptModal(null)}
       />
 
@@ -2973,6 +3069,24 @@ export function PuntoCassaApp({
           dismissOverduePromptForThisLoad();
           setOverdueDismissedTick((n) => n + 1);
         }}
+      />
+
+      <VoidReceiptModal
+        isOpen={isVoidModalOpen}
+        todayReceipts={todayReceipts}
+        hasActiveCartItems={cart.length > 0}
+        activeCartTotal={totals.totalGross}
+        activeCartCount={cart.length}
+        onVoidActiveCart={handleClearCart}
+        onVoidIssuedReceipt={(receipt) => handleVoidReceipt(receipt.id)}
+        onClose={() => setIsVoidModalOpen(false)}
+      />
+
+      <UnsentZClosuresModal
+        payload={unsentZSlipPayload}
+        storeSettings={storeSettings}
+        epsonSettings={epsonSettings}
+        onClose={() => setUnsentZSlipPayload(null)}
       />
 
       {!activeReceiptModal && !isComandaOpen && cart.length > 0 && (

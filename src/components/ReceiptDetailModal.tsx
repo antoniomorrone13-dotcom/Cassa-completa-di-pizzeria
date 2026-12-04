@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Printer, Send, X, XCircle } from 'lucide-react';
+import { Ban, CheckCircle2, Loader2, Printer, Send, X, XCircle } from 'lucide-react';
 import { Receipt, StoreSettings } from '../types/pos';
 import { sendReceiptToRt } from '../services/hardwareBridge';
 import {
@@ -13,6 +13,7 @@ interface ReceiptDetailModalProps {
   receipt: Receipt | null;
   storeSettings: StoreSettings;
   justCompleted?: boolean;
+  onVoidReceipt?: (receipt: Receipt) => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -20,14 +21,19 @@ export const ReceiptDetailModal: React.FC<ReceiptDetailModalProps> = ({
   receipt,
   storeSettings,
   justCompleted = false,
+  onVoidReceipt,
   onClose,
 }) => {
   const [rtFeedback, setRtFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [sendingRt, setSendingRt] = useState(false);
+  const [confirmVoid, setConfirmVoid] = useState(false);
+  const [voiding, setVoiding] = useState(false);
 
   useEffect(() => {
     setRtFeedback(null);
     setSendingRt(false);
+    setConfirmVoid(false);
+    setVoiding(false);
   }, [receipt?.id]);
 
   if (!receipt) return null;
@@ -289,6 +295,43 @@ export const ReceiptDetailModal: React.FC<ReceiptDetailModalProps> = ({
           </div>
         )}
 
+        {confirmVoid && receipt.status === 'completed' && (
+          <div className="px-4 py-3 bg-red-50 border-t border-red-200 flex items-center justify-between gap-2 shrink-0">
+            <span className="text-xs font-extrabold text-red-900">
+              Confermi l&apos;annullamento dello scontrino #
+              {String(receipt.progressiveNumber).padStart(3, '0')}?
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={voiding}
+                onClick={async () => {
+                  if (!onVoidReceipt || voiding) return;
+                  setVoiding(true);
+                  try {
+                    await onVoidReceipt(receipt);
+                    setConfirmVoid(false);
+                  } finally {
+                    setVoiding(false);
+                  }
+                }}
+                className="h-9 px-3 rounded-lg bg-red-700 hover:bg-red-800 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
+              >
+                {voiding && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>Conferma</span>
+              </button>
+              <button
+                type="button"
+                disabled={voiding}
+                onClick={() => setConfirmVoid(false)}
+                className="h-9 px-2.5 rounded-lg border border-stone-300 bg-white text-xs font-bold text-stone-700"
+              >
+                No
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="p-4 border-t border-stone-200 bg-white flex flex-wrap items-center gap-2.5 shrink-0">
           <button
             type="button"
@@ -298,6 +341,16 @@ export const ReceiptDetailModal: React.FC<ReceiptDetailModalProps> = ({
             <Printer className="w-4 h-4" />
             <span>Stampa</span>
           </button>
+          {receipt.status === 'completed' && onVoidReceipt && !confirmVoid && (
+            <button
+              type="button"
+              onClick={() => setConfirmVoid(true)}
+              className="h-12 px-4 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-sm font-bold flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all cursor-pointer"
+            >
+              <Ban className="w-4 h-4" />
+              <span>Annulla Scontrino</span>
+            </button>
+          )}
           {receipt.status === 'completed' && storeSettings.connections?.rt.enabled && (
             <button
               type="button"

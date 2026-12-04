@@ -70,6 +70,7 @@ interface SettingsViewProps {
   onSyncPizzeriaFromListino?: () => void | Promise<unknown>;
   onUpdateStoreSettings: (settings: StoreSettings) => void;
   onImportBackup?: (data: { storeSettings?: StoreSettings }) => void;
+  onOpenImpostazioniCassa?: () => void;
 }
 
 interface ProductFormState {
@@ -111,6 +112,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onSyncPizzeriaFromListino,
   onUpdateStoreSettings,
   onImportBackup,
+  onOpenImpostazioniCassa,
 }) => {
   const backupInputRef = useRef<HTMLInputElement | null>(null);
   const [localEpsonSettings, setLocalEpsonSettings] = useState<EpsonFiscalSettings>(() =>
@@ -457,10 +459,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-extrabold text-stone-900 tracking-tight">
-            Impostazioni e Listino Prodotti
+            Impostazioni Generali e Listino Prodotti
           </h1>
           <p className="text-sm text-stone-500 mt-0.5">
-            Gestisci articoli, prezzi al kg o al pezzo, aliquote IVA e intestazione ricevute
+            Gestisci stampante fiscale Custom Q3X-F RT, articoli, aliquote IVA e intestazione ricevute
           </p>
         </div>
 
@@ -469,6 +471,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <span className="text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-2 rounded-xl">
               {backupMessage}
             </span>
+          )}
+          {onOpenImpostazioniCassa && (
+            <button
+              type="button"
+              onClick={onOpenImpostazioniCassa}
+              className="h-12 px-4 rounded-xl border border-orange-300 bg-orange-50 hover:bg-orange-100 text-orange-900 text-xs sm:text-sm font-extrabold flex items-center gap-2 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Printer className="w-4 h-4 text-orange-700" />
+              <span>Stampante Custom Q3X-F RT</span>
+            </button>
           )}
           <input
             ref={backupInputRef}

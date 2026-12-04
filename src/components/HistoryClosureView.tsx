@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownCircle,
@@ -7,6 +7,7 @@ import {
   Banknote,
   Calendar,
   CheckCircle2,
+  ClipboardList,
   CreditCard,
   Eye,
   FileCode2,
@@ -20,18 +21,21 @@ import {
   Receipt as ReceiptIcon,
   RefreshCw,
   RotateCcw,
+  Send,
 } from 'lucide-react';
-import {
-  CustomQ3xDispatchResult,
-  buildCustomQ3xZReportXml,
-  sendCustomQ3xXml,
-} from '../services/customQ3xRtService';
+import { CustomQ3xDispatchResult } from '../services/customQ3xRtService';
 import {
   EpsonPrintDispatchResult,
-  buildEpsonZReportXml,
   loadEpsonFiscalSettings,
-  sendEpsonFiscalXml,
 } from '../services/epsonFiscalService';
+import {
+  Z_REGISTER_UPDATED_EVENT,
+  dispatchUnsentZClosuresSlip,
+  executeAndRegisterZClosure,
+  getUnsentZClosures,
+  loadZClosureRegister,
+  markAllUnsentZClosuresSent,
+} from '../services/zClosureRegisterService';
 import {
   ActiveCashSessionSummary,
   CashSession,
@@ -39,6 +43,7 @@ import {
   Receipt,
   StoreSettings,
   VatRate,
+  ZClosureRecord,
 } from '../types/pos';
 import {
   formatCurrency,
@@ -108,6 +113,41 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
     CustomQ3xDispatchResult | EpsonPrintDispatchResult | null
   >(null);
   const [showZXml, setShowZXml] = useState<boolean>(false);
+
+  // Registro Chiusure Z state
+  const [zRegister, setZRegister] = useState<ZClosureRecord[]>(() =>
+    loadZClosureRegister()
+  );
+  const [zRegisterFilter, setZRegisterFilter] = useState<
+    'all' | 'non_inviata' | 'inviata'
+  >('all');
+  const [expandedZXmlId, setExpandedZXmlId] = useState<string | null>(null);
+  const [confirmManualAdEReset, setConfirmManualAdEReset] = useState(false);
+  const [zRegisterNotice, setZRegisterNotice] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+  const [sendingPendingAdE, setSendingPendingAdE] = useState(false);
+
+  useEffect(() => {
+    const refreshRegister = () => {
+      setZRegister(loadZClosureRegister());
+    };
+    window.addEventListener(Z_REGISTER_UPDATED_EVENT, refreshRegister);
+    return () => {
+      window.removeEventListener(Z_REGISTER_UPDATED_EVENT, refreshRegister);
+    };
+  }, []);
+
+  const unsentZClosures = useMemo(
+    () => getUnsentZClosures(zRegister),
+    [zRegister]
+  );
+
+  const filteredZRegister = useMemo(() => {
+    if (zRegisterFilter === 'all') return zRegister;
+    return zRegister.filter((rec) => rec.adEStatus === zRegisterFilter);
+  }, [zRegister, zRegisterFilter]);
 
   const dayReceipts = useMemo(() => {
     return receipts
@@ -206,6 +246,9 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
     );
   }, [activeSession, hasCountedCashInput, parsedCountedCash]);
 
+  const activeRtSettings = epsonSettings || loadEpsonFiscalSettings();
+  const isCustomRtActive = activeRtSettings.activeDriver === 'custom-q3x-rt';
+
   const handleConfirmClosure = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeSession) return;
@@ -220,15 +263,38 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
     setLastClosedBanner(null);
 
     try {
+      const cashExpectedForSession = activeSession.venditeContanti;
+      const cardTotalForSession = activeSession.totaleCarta;
       await onCloseCashSession(
         activeSession.session.id,
         roundCurrency(parsedCountedCash),
         closingNotes.trim()
       );
+
+      const zOutcome = await executeAndRegisterZClosure({
+        rtSettings: activeRtSettings,
+        storeSettings,
+        source: 'chiusura-cassa',
+        businessDay: selectedDate,
+        receiptsCount: summary.validCount,
+        voidedCount: summary.voidedCount,
+        totalGross:
+          summary.totalGross > 0
+            ? summary.totalGross
+            : roundCurrency(cashExpectedForSession + cardTotalForSession),
+        cashTotal: summary.cashTotal || cashExpectedForSession,
+        cardTotal: summary.cardTotal || cardTotalForSession,
+        emitSlipModalOnUnsent: true,
+      });
+
+      setZRegister(loadZClosureRegister());
+      setZResult(zOutcome.dispatch);
       setCountedCashInput('');
       setClosingNotes('');
       setLastClosedBanner(
-        'Chiusura giornaliera registrata con successo e salvata nello storico.'
+        zOutcome.record.adEStatus === 'inviata'
+          ? `Chiusura #Z${zOutcome.record.zNumber} registrata e trasmessa all'Agenzia delle Entrate.`
+          : `Chiusura #Z${zOutcome.record.zNumber} salvata nel Registro Z come NON INVIATA all'Agenzia delle Entrate (totale non inviate: ${zOutcome.unsentCount}). Scontrino avviso generato.`
       );
     } catch {
       // handled by sessionError prop
@@ -242,27 +308,113 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
     }, 80);
   };
 
-  const activeRtSettings = epsonSettings || loadEpsonFiscalSettings();
-  const isCustomRtActive = activeRtSettings.activeDriver === 'custom-q3x-rt';
-
   const handleExecuteFiscalZReport = async () => {
     if (zDispatching) return;
     setZDispatching(true);
     setZResult(null);
     setShowZXml(false);
+    setZRegisterNotice(null);
 
-    const dispatch = isCustomRtActive
-      ? await sendCustomQ3xXml(buildCustomQ3xZReportXml(), activeRtSettings.customQ3x)
-      : await sendEpsonFiscalXml(
-          buildEpsonZReportXml(activeRtSettings),
-          activeRtSettings
-        );
+    const outcome = await executeAndRegisterZClosure({
+      rtSettings: activeRtSettings,
+      storeSettings,
+      source: isCustomRtActive ? 'custom-q3x-rt' : 'epson-rt',
+      businessDay: selectedDate,
+      receiptsCount: summary.validCount,
+      voidedCount: summary.voidedCount,
+      totalGross: summary.totalGross,
+      cashTotal: summary.cashTotal,
+      cardTotal: summary.cardTotal,
+      emitSlipModalOnUnsent: true,
+    });
 
     setZDispatching(false);
-    setZResult(dispatch);
-    if (dispatch.simulated) {
+    setZResult(outcome.dispatch);
+    setZRegister(loadZClosureRegister());
+    if (outcome.dispatch.simulated) {
       setShowZXml(true);
     }
+    if (outcome.record.adEStatus === 'inviata') {
+      setZRegisterNotice({
+        ok: true,
+        text:
+          outcome.resetCount > 0
+            ? `Chiusura Z#${outcome.record.zNumber} inviata all'Agenzia delle Entrate. Azzerate ${outcome.resetCount} chiusure Z in sospeso.`
+            : `Chiusura Z#${outcome.record.zNumber} inviata all'Agenzia delle Entrate.`,
+      });
+    } else {
+      setZRegisterNotice({
+        ok: false,
+        text: `Chiusura Z#${outcome.record.zNumber} NON inviata all'Agenzia delle Entrate. Emesso scontrino con ${outcome.unsentCount} chiusure non inviate.`,
+      });
+    }
+  };
+
+  const handlePrintUnsentSlipNow = async () => {
+    if (unsentZClosures.length === 0) return;
+    await dispatchUnsentZClosuresSlip(
+      unsentZClosures,
+      activeRtSettings,
+      storeSettings,
+      {
+        emitModalEvent: true,
+        reasonMessage: `Ristampa avviso: ${unsentZClosures.length} ${
+          unsentZClosures.length === 1
+            ? 'chiusura Z non inviata'
+            : 'chiusure Z non inviate'
+        } all'Agenzia delle Entrate.`,
+      }
+    );
+    setZRegister(loadZClosureRegister());
+  };
+
+  const handleTransmitPendingZToAdE = async () => {
+    if (sendingPendingAdE || unsentZClosures.length === 0) return;
+    setSendingPendingAdE(true);
+    setZRegisterNotice(null);
+
+    const outcome = await executeAndRegisterZClosure({
+      rtSettings: activeRtSettings,
+      storeSettings,
+      source: isCustomRtActive ? 'custom-q3x-rt' : 'epson-rt',
+      businessDay: selectedDate,
+      receiptsCount: summary.validCount,
+      voidedCount: summary.voidedCount,
+      totalGross: summary.totalGross,
+      cashTotal: summary.cashTotal,
+      cardTotal: summary.cardTotal,
+      emitSlipModalOnUnsent: true,
+    });
+
+    setSendingPendingAdE(false);
+    setZRegister(loadZClosureRegister());
+    if (outcome.record.adEStatus === 'inviata') {
+      setZRegisterNotice({
+        ok: true,
+        text: `Invio riuscito all'Agenzia delle Entrate! Contatore chiusure Z non inviate azzerato a 0 (${outcome.resetCount} precedenti marcate inviate).`,
+      });
+    } else {
+      setZRegisterNotice({
+        ok: false,
+        text: outcome.dispatch.simulated
+          ? `Impossibile inviare in Simulazione Offline: passa a "Stampa Reale (Rete LAN)" nelle Impostazioni Cassa. Chiusure non inviate: ${outcome.unsentCount}.`
+          : `Trasmissione all'Agenzia delle Entrate non riuscita (${outcome.dispatch.message}). Chiusure non inviate: ${outcome.unsentCount}.`,
+      });
+    }
+  };
+
+  const handleConfirmManualAdESent = () => {
+    const res = markAllUnsentZClosuresSent(
+      "Confermato dall'operatore come trasmessa all'Agenzia delle Entrate da tastiera RT."
+    );
+    setZRegister(res.allRecords);
+    setConfirmManualAdEReset(false);
+    setZRegisterNotice({
+      ok: true,
+      text: `${res.updatedCount} ${
+        res.updatedCount === 1 ? 'chiusura Z segnata' : 'chiusure Z segnate'
+      } come inviate all'Agenzia delle Entrate. Contatore azzerato a 0.`,
+    });
   };
 
   const formattedDateLabel = new Date(`${selectedDate}T12:00:00`).toLocaleDateString('it-IT', {
@@ -1100,6 +1252,272 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Registro delle Chiusure Z */}
+      <section className="bg-white rounded-2xl border border-stone-200 overflow-hidden">
+        <div className="px-5 py-4 border-b border-stone-200 flex flex-wrap items-center justify-between gap-3 bg-stone-50/70">
+          <div className="flex items-center gap-2.5">
+            <ClipboardList className="w-5 h-5 text-orange-700" />
+            <div>
+              <h2 className="text-base font-extrabold text-stone-900">
+                Registro delle Chiusure Z ({zRegister.length})
+              </h2>
+              <p className="text-xs text-stone-500">
+                Tracciamento chiusure fiscali e stato trasmissione telematica Agenzia delle Entrate
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 p-1 bg-stone-100 rounded-xl">
+            {(
+              [
+                { id: 'all', label: `Tutte (${zRegister.length})` },
+                {
+                  id: 'non_inviata',
+                  label: `Non inviate AdE (${unsentZClosures.length})`,
+                },
+                {
+                  id: 'inviata',
+                  label: `Inviate AdE (${zRegister.length - unsentZClosures.length})`,
+                },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setZRegisterFilter(tab.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  zRegisterFilter === tab.id
+                    ? 'bg-white text-stone-900 shadow-xs'
+                    : 'text-stone-600 hover:text-stone-900'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Status banner & Agenzia delle Entrate unsent counter */}
+        <div className="p-4 sm:px-5 border-b border-stone-200 space-y-3">
+          {unsentZClosures.length > 0 ? (
+            <div className="rounded-xl border border-red-300 bg-red-50 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-red-700 text-white font-mono-num text-base font-extrabold flex items-center justify-center shrink-0">
+                  {unsentZClosures.length}
+                </div>
+                <div>
+                  <p className="text-sm font-extrabold text-red-950">
+                    Chiusure Z non inviate all&apos;Agenzia delle Entrate:{' '}
+                    <span className="font-mono-num">{unsentZClosures.length}</span>
+                  </p>
+                  <p className="text-xs text-red-800 mt-0.5">
+                    Il contatore viene azzerato automaticamente non appena le chiusure risultano inviate all&apos;Agenzia delle Entrate.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handlePrintUnsentSlipNow()}
+                  className="h-10 px-3.5 rounded-xl border border-red-300 bg-white hover:bg-red-100 text-red-800 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>Stampa Scontrino Non Inviate ({unsentZClosures.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={sendingPendingAdE}
+                  onClick={() => void handleTransmitPendingZToAdE()}
+                  className="h-10 px-3.5 rounded-xl bg-red-700 hover:bg-red-800 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {sendingPendingAdE ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Send className="w-4 h-4" />
+                  )}
+                  <span>Invia all&apos;AdE (RT)</span>
+                </button>
+
+                {confirmManualAdEReset ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleConfirmManualAdESent}
+                      className="h-10 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold cursor-pointer"
+                    >
+                      Conferma Invio Eseguito
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmManualAdEReset(false)}
+                      className="h-10 px-2.5 rounded-xl border border-stone-300 bg-white text-xs font-bold text-stone-700"
+                    >
+                      No
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmManualAdEReset(true)}
+                    className="h-10 px-3 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 text-stone-800 text-xs font-bold cursor-pointer"
+                  >
+                    Segna Inviate da RT
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 flex items-center gap-2.5 text-xs font-bold text-emerald-900">
+              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span>
+                Nessuna chiusura Z in sospeso: tutte le chiusure risultano inviate all&apos;Agenzia delle Entrate (contatore = 0).
+              </span>
+            </div>
+          )}
+
+          {zRegisterNotice && (
+            <div
+              role={zRegisterNotice.ok ? 'status' : 'alert'}
+              className={`rounded-xl border px-4 py-2.5 text-xs font-bold ${
+                zRegisterNotice.ok
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                  : 'border-amber-300 bg-amber-50 text-amber-950'
+              }`}
+            >
+              {zRegisterNotice.text}
+            </div>
+          )}
+        </div>
+
+        {filteredZRegister.length === 0 ? (
+          <div className="py-10 px-6 text-center">
+            <p className="text-sm font-bold text-stone-700">
+              Nessuna chiusura Z registrata in questa vista
+            </p>
+            <p className="text-xs text-stone-500 mt-1">
+              Ogni Azzeramento Z o Chiusura Cassa viene annotata automaticamente qui con lo stato di trasmissione verso l&apos;Agenzia delle Entrate.
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto pos-scroll">
+            <table className="w-full text-left border-collapse min-w-[820px]">
+              <thead>
+                <tr className="border-b border-stone-200 bg-stone-50 text-[11px] font-bold text-stone-500 uppercase tracking-wider">
+                  <th className="py-3 px-4">Chiusura Z</th>
+                  <th className="py-3 px-4">Data e Ora</th>
+                  <th className="py-3 px-4">Dispositivo / Modalità</th>
+                  <th className="py-3 px-4 text-right">Scontrini</th>
+                  <th className="py-3 px-4 text-right">Totale Lordo</th>
+                  <th className="py-3 px-4">Stato Agenzia Entrate</th>
+                  <th className="py-3 px-4 text-right">Dettaglio</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-100 text-xs">
+                {filteredZRegister.map((rec) => {
+                  const isSent = rec.adEStatus === 'inviata';
+                  const isXmlOpen = expandedZXmlId === rec.id;
+                  const sourceLabel =
+                    rec.source === 'custom-q3x-rt'
+                      ? 'Custom Q3X-F RT'
+                      : rec.source === 'epson-rt'
+                      ? 'Epson RT'
+                      : rec.source === 'overdue-2am'
+                      ? 'Chiusura Dopo 02:00'
+                      : 'Chiusura Cassa';
+
+                  return (
+                    <React.Fragment key={rec.id}>
+                      <tr className={isSent ? 'hover:bg-stone-50/70' : 'bg-red-50/35 hover:bg-red-50/60'}>
+                        <td className="py-3.5 px-4 font-mono-num font-extrabold text-stone-900">
+                          Z#{String(rec.zNumber).padStart(3, '0')}
+                        </td>
+                        <td className="py-3.5 px-4 font-mono-num text-stone-700">
+                          <div>{formatDateTime(rec.timestamp)}</div>
+                          <div className="text-[11px] text-stone-400">
+                            Giornata {rec.businessDay}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4 text-stone-700">
+                          <div className="font-bold text-stone-900">{sourceLabel}</div>
+                          <div className="text-[11px] text-stone-500">
+                            {rec.workMode === 'real' ? 'Stampa Reale' : 'Simulazione Offline'}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono-num text-stone-700">
+                          {rec.receiptsCount} validi
+                          {rec.voidedCount > 0 ? ` · ${rec.voidedCount} ann.` : ''}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono-num">
+                          <div className="font-extrabold text-stone-900">
+                            {formatCurrency(rec.totalGross)}
+                          </div>
+                          <div className="text-[11px] text-stone-500">
+                            Cont. {formatCurrency(rec.cashTotal)} · POS {formatCurrency(rec.cardTotal)}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4">
+                          {isSent ? (
+                            <div className="text-emerald-800">
+                              <span className="font-extrabold inline-flex items-center gap-1">
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
+                                Inviata AdE
+                              </span>
+                              {rec.adESentAt && (
+                                <div className="text-[11px] text-emerald-700 font-mono-num">
+                                  {formatDateTime(rec.adESentAt)}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="text-red-800">
+                              <span className="font-extrabold inline-flex items-center gap-1">
+                                <AlertTriangle className="w-3.5 h-3.5 text-red-700" />
+                                Non inviata AdE
+                              </span>
+                              <div className="text-[11px] text-red-700 truncate max-w-[210px]">
+                                {rec.slipPrintedForUnsent
+                                  ? 'Scontrino avviso stampato'
+                                  : 'In attesa trasmissione'}
+                              </div>
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedZXmlId(isXmlOpen ? null : rec.id)
+                            }
+                            className="h-8 px-2.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-[11px] font-bold text-stone-700 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <FileCode2 className="w-3.5 h-3.5" />
+                            <span>{isXmlOpen ? 'Chiudi' : 'XML'}</span>
+                          </button>
+                        </td>
+                      </tr>
+                      {isXmlOpen && (
+                        <tr className="bg-stone-50">
+                          <td colSpan={7} className="p-4 space-y-2">
+                            <p className="text-xs font-semibold text-stone-700">
+                              Esito: {rec.adEMessage} ({rec.endpointUrl})
+                            </p>
+                            <pre className="p-3 rounded-lg bg-stone-950 text-emerald-300 font-mono-num text-[11px] overflow-x-auto max-h-48">
+                              {rec.xmlSent}
+                            </pre>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       {/* Storico delle Chiusure Passate */}
       <section className="bg-white rounded-2xl border border-stone-200 overflow-hidden">

@@ -273,3 +273,32 @@ export interface LoadedComanda {
   total: number;
   items: SupabaseComandaItem[];
 }
+
+export type ZClosureAdEStatus = 'inviata' | 'non_inviata';
+
+export type ZClosureSource =
+  | 'custom-q3x-rt'
+  | 'epson-rt'
+  | 'chiusura-cassa'
+  | 'overdue-2am';
+
+export interface ZClosureRecord {
+  id: string;
+  zNumber: number;
+  timestamp: string;
+  businessDay: string;
+  source: ZClosureSource;
+  workMode: EpsonWorkMode;
+  endpointUrl: string;
+  receiptsCount: number;
+  voidedCount: number;
+  totalGross: number;
+  cashTotal: number;
+  cardTotal: number;
+  adEStatus: ZClosureAdEStatus;
+  adESentAt?: string;
+  adEMessage: string;
+  xmlSent: string;
+  slipPrintedForUnsent?: boolean;
+}
+

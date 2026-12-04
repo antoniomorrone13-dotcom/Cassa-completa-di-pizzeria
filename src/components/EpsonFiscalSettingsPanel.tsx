@@ -22,7 +22,6 @@ import {
   DEFAULT_CUSTOM_Q3X_SETTINGS,
   buildCustomQ3xEndpoint,
   buildCustomQ3xPrinterStatusXml,
-  buildCustomQ3xZReportXml,
   isCapacitorNativeRuntime,
   sendCustomQ3xXml,
 } from '../services/customQ3xRtService';
@@ -30,13 +29,17 @@ import {
   buildEpsonFiscalEndpoint,
   buildEpsonNonFiscalTestXml,
   buildEpsonXReportXml,
-  buildEpsonZReportXml,
   DEFAULT_EPSON_FISCAL_SETTINGS,
   DEFAULT_EPSON_VENTILATION_DEPARTMENT,
   EpsonPrintDispatchResult,
   saveEpsonFiscalSettings,
   sendEpsonFiscalXml,
 } from '../services/epsonFiscalService';
+import {
+  Z_REGISTER_UPDATED_EVENT,
+  executeAndRegisterZClosure,
+  getUnsentZClosures,
+} from '../services/zClosureRegisterService';
 import {
   EpsonFiscalSettings,
   EpsonHttpProtocol,
@@ -76,10 +79,19 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
   const [showReportXml, setShowReportXml] = useState<boolean>(false);
   const [copiedReportXml, setCopiedReportXml] = useState<boolean>(false);
   const [zConfirmStep, setZConfirmStep] = useState<0 | 1 | 2>(0);
+  const [unsentZCount, setUnsentZCount] = useState<number>(
+    () => getUnsentZClosures().length
+  );
 
   useEffect(() => {
     setDraft(settings);
   }, [settings]);
+
+  useEffect(() => {
+    const syncUnsent = () => setUnsentZCount(getUnsentZClosures().length);
+    window.addEventListener(Z_REGISTER_UPDATED_EVENT, syncUnsent);
+    return () => window.removeEventListener(Z_REGISTER_UPDATED_EVENT, syncUnsent);
+  }, []);
 
   const commitDraft = (updater: (prev: EpsonFiscalSettings) => EpsonFiscalSettings) => {
     setDraft((prev) => {
@@ -166,14 +178,17 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
     setShowReportXml(false);
 
     let dispatch: EpsonPrintDispatchResult | CustomQ3xDispatchResult;
-    if (normalized.activeDriver === 'custom-q3x-rt') {
-      const xml = buildCustomQ3xZReportXml();
-      dispatch = await sendCustomQ3xXml(xml, normalized.customQ3x);
+    if (reportType === 'Z') {
+      const outcome = await executeAndRegisterZClosure({
+        rtSettings: normalized,
+        storeSettings,
+        source: normalized.activeDriver === 'custom-q3x-rt' ? 'custom-q3x-rt' : 'epson-rt',
+        emitSlipModalOnUnsent: true,
+      });
+      dispatch = outcome.dispatch;
+      setUnsentZCount(outcome.unsentCount);
     } else {
-      const xml =
-        reportType === 'X'
-          ? buildEpsonXReportXml(normalized)
-          : buildEpsonZReportXml(normalized);
+      const xml = buildEpsonXReportXml(normalized);
       dispatch = await sendEpsonFiscalXml(xml, normalized);
     }
 
@@ -779,15 +794,22 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
 
         {/* 5. Chiusure e Report Fiscali */}
         <div className="pt-4 border-t border-stone-200 space-y-3">
-          <div>
-            <h3 className="text-xs font-extrabold text-stone-900 uppercase tracking-wider">
-              Chiusure e Report Fiscali RT
-            </h3>
-            <p className="text-[11px] text-stone-500 mt-0.5">
-              {isCustomDriver
-                ? 'Chiusura fiscale giornaliera con invio telematico corrispettivi (Azzeramento Z)'
-                : 'Lettura parziale (Report X) o chiusura fiscale giornaliera (Report Z)'}
-            </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-extrabold text-stone-900 uppercase tracking-wider">
+                Chiusure e Report Fiscali RT
+              </h3>
+              <p className="text-[11px] text-stone-500 mt-0.5">
+                {isCustomDriver
+                  ? 'Chiusura fiscale giornaliera con invio telematico corrispettivi (Azzeramento Z)'
+                  : 'Lettura parziale (Report X) o chiusura fiscale giornaliera (Report Z)'}
+              </p>
+            </div>
+            {unsentZCount > 0 && (
+              <span className="text-[11px] font-extrabold text-red-700 bg-red-50 border border-red-200 px-2.5 py-1 rounded-lg font-mono-num">
+                Z non inviate AdE: {unsentZCount}
+              </span>
+            )}
           </div>
 
           <div

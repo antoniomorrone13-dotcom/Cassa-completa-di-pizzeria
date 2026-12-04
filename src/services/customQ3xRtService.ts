@@ -288,6 +288,64 @@ export function buildCustomQ3xPrinterStatusXml(): string {
 <printerStatus />`;
 }
 
+/**
+ * Generates non-fiscal slip XML (<printerNonFiscal>) reporting the number of
+ * Z-closures not yet transmitted to Agenzia delle Entrate.
+ */
+export function buildCustomQ3xUnsentZClosuresSlipXml(
+  unsentLines: string[],
+  operator: string = '1'
+): string {
+  const op = escapeXmlAttr(sanitizeCustomXmlText(operator || '1', 8));
+  return `<?xml version="1.0" encoding="utf-8"?>
+<printerNonFiscal>
+  <beginNonFiscal operator="${op}" />
+  ${unsentLines
+    .map((line) => `<printNormal operator="${op}" data="${escapeXmlAttr(line)}&#10;" />`)
+    .join('\n  ')}
+  <endNonFiscal />
+</printerNonFiscal>`;
+}
+
+/**
+ * Generates non-fiscal receipt cancellation notice slip XML (<printerNonFiscal>)
+ * for Custom Q3X-F RT when a receipt is voided from Cassa or Storico.
+ */
+export function buildCustomQ3xVoidReceiptSlipXml(
+  receipt: Receipt,
+  storeSettings: StoreSettings,
+  operator: string = '1'
+): string {
+  const op = escapeXmlAttr(sanitizeCustomXmlText(operator || '1', 8));
+  const numLabel = String(receipt.progressiveNumber).padStart(3, '0');
+  const lines: string[] = [
+    '================================',
+    sanitizeCustomXmlText(storeSettings.storeName || 'Cassa Pizzeria Morrone', 32),
+    'ANNULLAMENTO SCONTRINO',
+    `Scontrino #${numLabel}`,
+    `Importo annullato: ${formatCurrency(receipt.totalGross)}`,
+    `Metodo: ${sanitizeCustomXmlText(receipt.paymentMethod, 22)}`,
+    `Data annullo: ${new Date().toLocaleString('it-IT', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    })}`,
+    'DOCUMENTO GESTIONALE ANNULLO',
+    '================================',
+  ];
+
+  return `<?xml version="1.0" encoding="utf-8"?>
+<printerNonFiscal>
+  <beginNonFiscal operator="${op}" />
+  ${lines
+    .map((line) => `<printNormal operator="${op}" data="${escapeXmlAttr(line)}&#10;" />`)
+    .join('\n  ')}
+  <endNonFiscal />
+</printerNonFiscal>`;
+}
+
 export interface CustomQ3xDispatchResult {
   ok: boolean;
   simulated: boolean;

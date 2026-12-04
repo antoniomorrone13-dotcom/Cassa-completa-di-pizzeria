@@ -405,6 +405,32 @@ export function buildEpsonZReportXml(settings: EpsonFiscalSettings): string {
 </s:Envelope>`;
 }
 
+export function buildEpsonNonFiscalLinesXml(
+  lines: string[],
+  settings: EpsonFiscalSettings
+): string {
+  const op = escapeXmlAttr(
+    sanitizeEpsonXmlDescription(settings.operator || '1', 8)
+  );
+  const commands: string[] = [
+    `<beginNonFiscal operator="${op}" />`,
+    ...lines.map(
+      (line) =>
+        `<printNormal operator="${op}" data="${escapeXmlAttr(line)}&#10;" />`
+    ),
+    `<endNonFiscal operator="${op}" />`,
+  ];
+
+  return `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+  <s:Body>
+    <printerNonFiscal>
+      ${commands.join('\n      ')}
+    </printerNonFiscal>
+  </s:Body>
+</s:Envelope>`;
+}
+
 export interface EpsonPrintDispatchResult {
   ok: boolean;
   simulated: boolean;
