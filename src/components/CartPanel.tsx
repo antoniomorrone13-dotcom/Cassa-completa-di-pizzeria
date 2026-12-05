@@ -1413,7 +1413,7 @@ export function CartPanel({
               className="w-full py-3 px-4 rounded-lg bg-red-700 hover:bg-red-800 text-white text-sm font-semibold transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700"
             >
               {autoGoToCassa
-                ? `Chiudi Comanda e Vai in Cassa · ${formatEuro(total)}`
+                ? `Chiudi, Stampa e Vai in Cassa · ${formatEuro(total)}`
                 : `Invia Comanda · ${formatEuro(total)}`}
             </button>
           </div>

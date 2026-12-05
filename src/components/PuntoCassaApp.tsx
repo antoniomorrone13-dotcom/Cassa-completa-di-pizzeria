@@ -82,7 +82,9 @@ import {
   loadIssuedInvoices,
   saveIssuedInvoices,
 } from '../services/fatturaPaService';
+import type { PendingComandaTransfer } from '../App';
 import {
+  ComandaPrintPayload,
   DispatchResult,
   sendComandaToPrinter,
   sendCorrispettiviClosureToRt,
@@ -198,7 +200,7 @@ export type PuntoCassaTab =
 export interface PuntoCassaAppProps {
   initialTab?: PuntoCassaTab;
   onSwitchToListino?: () => void;
-  pendingComanda?: OrderReceipt | null;
+  pendingComanda?: PendingComandaTransfer | OrderReceipt | null;
   onConsumePendingComanda?: (orderId: string) => void;
 }
 
@@ -441,6 +443,10 @@ export function PuntoCassaApp({
     text: string;
     showFallbacks?: boolean;
   } | null>(null);
+  const [comandaModalPayload, setComandaModalPayload] =
+    useState<ComandaPrintPayload | null>(null);
+  const [comandaModalAutoSystemPrint, setComandaModalAutoSystemPrint] =
+    useState<boolean>(false);
   const [isCustomPriceOpen, setIsCustomPriceOpen] = useState<boolean>(false);
   const [pendingRegisterBarcode, setPendingRegisterBarcode] = useState<string | null>(
     null
@@ -479,59 +485,6 @@ export function PuntoCassaApp({
   }, [cart]);
 
   const consumedComandaIdsRef = useRef<Set<string>>(new Set());
-
-  useEffect(() => {
-    if (!pendingComanda) return;
-    if (consumedComandaIdsRef.current.has(pendingComanda.id)) return;
-    consumedComandaIdsRef.current.add(pendingComanda.id);
-
-    const comanda = convertOrderReceiptToLoadedComanda(pendingComanda, products);
-    if (comanda.items.length > 0) {
-      const stamp = Date.now();
-      const newLines: CartItem[] = comanda.items.map((ci, idx) => ({
-        lineId: `cmd-${comanda.orderId}-${idx}-${stamp}`,
-        productId: ci.id,
-        name: ci.name,
-        category: ci.category,
-        unit: ci.unit,
-        unitPrice: ci.unitPrice,
-        vatRate: ci.vatRate,
-        quantityOrGrams: ci.quantityOrGrams,
-        notes: ci.notes,
-      }));
-
-      setCart((prev) => {
-        if (prev.some((item) => item.lineId.startsWith(`cmd-${comanda.orderId}-`))) {
-          return prev;
-        }
-        return [...prev, ...newLines];
-      });
-      setLoadedComandeMeta((prev) => ({
-        ...prev,
-        [comanda.orderId]: {
-          orderId: comanda.orderId,
-          orderNumber: comanda.orderNumber,
-          tableNumber: comanda.tableNumber,
-          deliveryMode: comanda.deliveryMode,
-          pickupDate: comanda.pickupDate,
-          pickupTime: comanda.pickupTime,
-          customerName: comanda.customerName,
-          total: comanda.total,
-        },
-      }));
-      setActiveTab('cassa');
-      setCheckoutError(null);
-      setComandaToast({
-        ok: true,
-        text: `Comanda #${comanda.orderNumber} inserita nello scontrino`,
-      });
-      if (typeof window !== 'undefined' && window.innerWidth < 768) {
-        setMobileCartOpen(true);
-      }
-    }
-
-    onConsumePendingComanda?.(pendingComanda.id);
-  }, [pendingComanda, products, onConsumePendingComanda]);
 
   const isInteractiveControl = (target: EventTarget | null): boolean => {
     const el = target as HTMLElement | null;
@@ -602,14 +555,18 @@ export function PuntoCassaApp({
           try {
             localStorage.removeItem(STORAGE_KEYS.cart);
             localStorage.removeItem(STORAGE_KEYS.discount);
-            localStorage.removeItem('morrone_pending_comanda_cassa_v1');
+            if (!pendingComanda) {
+              localStorage.removeItem('morrone_pending_comanda_cassa_v1');
+            }
             localStorage.setItem('morrone_purge_db_test_v3', '1');
           } catch {
             // ignore storage errors
           }
-          setCart([]);
-          setDiscount(null);
-          setLoadedComandeMeta({});
+          if (!pendingComanda && !cartRef.current.some((item) => item.lineId.startsWith('cmd-'))) {
+            setCart([]);
+            setDiscount(null);
+            setLoadedComandeMeta({});
+          }
         }
 
         const [initialProducts, sessionsState] = await Promise.all([
@@ -925,6 +882,187 @@ export function PuntoCassaApp({
     totals.subtotalGross
   );
 
+  const dispatchClosedComandaPrint = useCallback(
+    async (payload: ComandaPrintPayload, insertedMessage: string) => {
+      const printer =
+        storeSettings.connections?.comandaPrinter ||
+        DEFAULT_HARDWARE_CONNECTIONS.comandaPrinter;
+
+      if (!printer?.enabled || printer.protocol === 'system-print') {
+        setComandaModalPayload(payload);
+        setComandaModalInitialFeedback({
+          ok: true,
+          text: `${insertedMessage}. Stampa comanda avviata (se la finestra di stampa non si apre nell'anteprima, usa i pulsanti qui sotto).`,
+          showFallbacks: true,
+        });
+        setComandaModalAutoSystemPrint(true);
+        setIsComandaOpen(true);
+        setComandaToast({ ok: true, text: insertedMessage });
+        return;
+      }
+
+      setComandaPrinting(true);
+      setComandaToast({
+        ok: true,
+        text: `${insertedMessage} · Invio stampa comanda...`,
+      });
+      const res = await sendComandaToPrinter(printer, payload);
+      setComandaPrinting(false);
+
+      if (res.ok) {
+        if (res.rawBtIntentLaunched) {
+          const switched = await verifyRawBtSwitch(700);
+          if (!switched) {
+            const target = `${printer.ipAddress || '192.168.16.95'}:${
+              printer.port || 9100
+            }`;
+            setComandaModalPayload(payload);
+            setComandaModalAutoSystemPrint(false);
+            setComandaModalInitialFeedback({
+              ok: false,
+              text: `${insertedMessage}. LAN diretta non raggiungibile e app RawBT non avviata automaticamente su questo dispositivo. Installa RawBT (impostato su ${target}) oppure premi "Invia via RawBT" o "Stampa Sistema" qui sotto.`,
+              showFallbacks: true,
+            });
+            setIsComandaOpen(true);
+            setComandaToast({
+              ok: false,
+              text: `${insertedMessage} · Completa stampa comanda`,
+            });
+            return;
+          }
+        }
+        setComandaToast({
+          ok: true,
+          text: `${insertedMessage} · ${res.message}`,
+        });
+        return;
+      }
+
+      setComandaModalPayload(payload);
+      setComandaModalAutoSystemPrint(false);
+      setComandaModalInitialFeedback({
+        ok: false,
+        text: `${insertedMessage}. ${res.message}`,
+        showFallbacks: Boolean(
+          res.needsLocalBridge ||
+            printer.protocol === 'custom-p3l-lan' ||
+            printer.protocol === 'custom-p3l-rawbt'
+        ),
+      });
+      setIsComandaOpen(true);
+      setComandaToast({
+        ok: false,
+        text: `${insertedMessage} · ${res.message}`,
+      });
+    },
+    [storeSettings]
+  );
+
+  useEffect(() => {
+    if (!pendingComanda) return;
+    const isWrapper =
+      typeof pendingComanda === 'object' &&
+      'order' in pendingComanda &&
+      pendingComanda.order !== undefined;
+    const targetOrder: OrderReceipt = isWrapper
+      ? (pendingComanda as PendingComandaTransfer).order
+      : (pendingComanda as OrderReceipt);
+    const shouldAutoPrint = isWrapper
+      ? (pendingComanda as PendingComandaTransfer).autoPrint !== false
+      : true;
+
+    if (!targetOrder || consumedComandaIdsRef.current.has(targetOrder.id)) {
+      return;
+    }
+    consumedComandaIdsRef.current.add(targetOrder.id);
+
+    const comanda = convertOrderReceiptToLoadedComanda(targetOrder, products);
+    if (comanda.items.length > 0) {
+      const stamp = Date.now();
+      const newLines: CartItem[] = comanda.items.map((ci, idx) => ({
+        lineId: `cmd-${comanda.orderId}-${idx}-${stamp}`,
+        productId: ci.id,
+        name: ci.name,
+        category: ci.category,
+        unit: ci.unit,
+        unitPrice: ci.unitPrice,
+        vatRate: ci.vatRate,
+        quantityOrGrams: ci.quantityOrGrams,
+        notes: ci.notes,
+      }));
+
+      setCart((prev) => {
+        if (prev.some((item) => item.lineId.startsWith(`cmd-${comanda.orderId}-`))) {
+          return prev;
+        }
+        return [...prev, ...newLines];
+      });
+      setLoadedComandeMeta((prev) => ({
+        ...prev,
+        [comanda.orderId]: {
+          orderId: comanda.orderId,
+          orderNumber: comanda.orderNumber,
+          tableNumber: comanda.tableNumber,
+          deliveryMode: comanda.deliveryMode,
+          pickupDate: comanda.pickupDate,
+          pickupTime: comanda.pickupTime,
+          customerName: comanda.customerName,
+          total: comanda.total,
+        },
+      }));
+      setActiveTab('cassa');
+      setCheckoutError(null);
+
+      const insertedMsg = `Comanda #${comanda.orderNumber} inserita nello scontrino`;
+      if (typeof window !== 'undefined' && window.innerWidth < 768) {
+        setMobileCartOpen(true);
+      }
+
+      if (shouldAutoPrint) {
+        const orderSubtotal = roundCurrency(
+          Number.isFinite(targetOrder.subtotal)
+            ? targetOrder.subtotal
+            : comanda.total
+        );
+        const orderTotal = roundCurrency(
+          Number.isFinite(targetOrder.total) ? targetOrder.total : comanda.total
+        );
+        void dispatchClosedComandaPrint(
+          {
+            items: newLines,
+            progressiveNumber: nextProgressiveNumber,
+            storeSettings,
+            orderNumber: comanda.orderNumber,
+            deliveryMode: comanda.deliveryMode,
+            tableNumber: comanda.tableNumber,
+            pickupDate: comanda.pickupDate,
+            pickupTime: comanda.pickupTime,
+            customerName: comanda.customerName,
+            totalAmount: orderTotal,
+            subtotalAmount: orderSubtotal,
+            barcodeValue: getOrderBarcodeValue(
+              comanda.orderNumber,
+              orderTotal,
+              orderSubtotal
+            ),
+          },
+          insertedMsg
+        );
+      } else {
+        setComandaToast({ ok: true, text: insertedMsg });
+      }
+    }
+
+    onConsumePendingComanda?.(targetOrder.id);
+  }, [
+    pendingComanda,
+    products,
+    onConsumePendingComanda,
+    nextProgressiveNumber,
+    storeSettings,
+    dispatchClosedComandaPrint,
+  ]);
+
   const addPieceLineToCart = (
     productId: string,
     name: string,
@@ -1219,6 +1357,8 @@ export function PuntoCassaApp({
 
     // If printer is not configured or uses OS print dialog, open the slip modal directly.
     if (!printer?.enabled || printer.protocol === 'system-print') {
+      setComandaModalPayload(null);
+      setComandaModalAutoSystemPrint(false);
       setComandaModalInitialFeedback(null);
       setIsComandaOpen(true);
       return;
@@ -1260,6 +1400,8 @@ export function PuntoCassaApp({
       return;
     }
 
+    setComandaModalPayload(null);
+    setComandaModalAutoSystemPrint(false);
     setComandaModalInitialFeedback({
       ok: false,
       text: res.message,
@@ -2303,20 +2445,34 @@ export function PuntoCassaApp({
         {comandaToast && (
           <div
             role="status"
-            className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-xs font-semibold text-emerald-800 flex items-center justify-between gap-2"
+            className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 ${
+              comandaToast.ok
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                : 'border-amber-200 bg-amber-50 text-amber-900'
+            }`}
           >
             <div className="flex items-center gap-1.5 min-w-0">
-              <Check className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+              <Check
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  comandaToast.ok ? 'text-emerald-700' : 'text-amber-700'
+                }`}
+              />
               <span className="truncate">{comandaToast.text}</span>
             </div>
             <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
                 onClick={() => {
+                  setComandaModalPayload(null);
+                  setComandaModalAutoSystemPrint(false);
                   setComandaModalInitialFeedback(null);
                   setIsComandaOpen(true);
                 }}
-                className="px-2 py-0.5 rounded-md bg-white border border-emerald-200 text-emerald-800 hover:bg-emerald-100 text-[11px] font-bold"
+                className={`px-2 py-0.5 rounded-md bg-white border text-[11px] font-bold ${
+                  comandaToast.ok
+                    ? 'border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                    : 'border-amber-200 text-amber-900 hover:bg-amber-100'
+                }`}
               >
                 Anteprima
               </button>
@@ -3098,22 +3254,33 @@ export function PuntoCassaApp({
 
       <ComandaModal
         isOpen={isComandaOpen}
-        items={cart}
-        nextProgressiveNumber={nextProgressiveNumber}
-        storeSettings={storeSettings}
+        items={comandaModalPayload?.items ?? cart}
+        nextProgressiveNumber={
+          comandaModalPayload?.progressiveNumber ?? nextProgressiveNumber
+        }
+        storeSettings={comandaModalPayload?.storeSettings ?? storeSettings}
         comandaPrinter={activeConnections.comandaPrinter}
-        orderNumber={resolvedComandaOrderNumber}
-        deliveryMode={primaryComandaMeta?.deliveryMode}
-        tableNumber={primaryComandaMeta?.tableNumber}
-        pickupDate={primaryComandaMeta?.pickupDate}
-        pickupTime={primaryComandaMeta?.pickupTime}
-        customerName={primaryComandaMeta?.customerName}
-        totalAmount={resolvedComandaTotal}
-        subtotalAmount={totals.subtotalGross}
+        orderNumber={comandaModalPayload?.orderNumber ?? resolvedComandaOrderNumber}
+        deliveryMode={
+          comandaModalPayload?.deliveryMode ?? primaryComandaMeta?.deliveryMode
+        }
+        tableNumber={
+          comandaModalPayload?.tableNumber ?? primaryComandaMeta?.tableNumber
+        }
+        pickupDate={comandaModalPayload?.pickupDate ?? primaryComandaMeta?.pickupDate}
+        pickupTime={comandaModalPayload?.pickupTime ?? primaryComandaMeta?.pickupTime}
+        customerName={
+          comandaModalPayload?.customerName ?? primaryComandaMeta?.customerName
+        }
+        totalAmount={comandaModalPayload?.totalAmount ?? resolvedComandaTotal}
+        subtotalAmount={comandaModalPayload?.subtotalAmount ?? totals.subtotalGross}
         initialFeedback={comandaModalInitialFeedback}
+        autoSystemPrint={comandaModalAutoSystemPrint}
         onClose={() => {
           setIsComandaOpen(false);
           setComandaModalInitialFeedback(null);
+          setComandaModalPayload(null);
+          setComandaModalAutoSystemPrint(false);
         }}
       />
 

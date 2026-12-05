@@ -31,6 +31,7 @@ interface ComandaModalProps {
     text: string;
     showFallbacks?: boolean;
   } | null;
+  autoSystemPrint?: boolean;
   onClose: () => void;
 }
 
@@ -49,6 +50,7 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
   totalAmount,
   subtotalAmount,
   initialFeedback = null,
+  autoSystemPrint = false,
   onClose,
 }) => {
   const [sending, setSending] = useState(false);
@@ -72,6 +74,47 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
     setDraftTable(hasTable ? String(tableNumber) : '');
     setDraftPickupTime((pickupTime || '').trim() || 'SUBITO');
   }, [isOpen, initialFeedback, deliveryMode, tableNumber, pickupTime]);
+
+  useEffect(() => {
+    if (!isOpen || !autoSystemPrint) return;
+    const timer = window.setTimeout(() => {
+      if (typeof window === 'undefined') return;
+      const inIframe = window.self !== window.top;
+      let printDialogOpened = false;
+
+      const markOpened = () => {
+        printDialogOpened = true;
+      };
+
+      window.addEventListener('beforeprint', markOpened, { once: true });
+      window.addEventListener('afterprint', markOpened, { once: true });
+      window.addEventListener('blur', markOpened, { once: true });
+
+      try {
+        window.print();
+      } catch {
+        // handled below
+      }
+
+      window.setTimeout(() => {
+        window.removeEventListener('beforeprint', markOpened);
+        window.removeEventListener('afterprint', markOpened);
+        window.removeEventListener('blur', markOpened);
+
+        if (!printDialogOpened) {
+          setFeedback({
+            ok: false,
+            text: inIframe
+              ? 'Questa anteprima blocca la finestra di stampa di sistema. Usa "Stampa / Condividi 80mm" (scegliendo Custom / RawBT / Stampante) oppure "Scarica PNG 80mm" o "Invia via RawBT".'
+              : 'Il browser non ha aperto la finestra di stampa di sistema. Usa "Stampa / Condividi 80mm", "Scarica PNG 80mm" oppure "Invia via RawBT".',
+            showFallbacks: true,
+          });
+        }
+      }, 450);
+    }, 180);
+
+    return () => window.clearTimeout(timer);
+  }, [isOpen, autoSystemPrint]);
 
   if (!isOpen) return null;
 

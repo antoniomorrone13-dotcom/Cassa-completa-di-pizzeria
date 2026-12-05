@@ -289,7 +289,10 @@ function detectStandalonePizzeriaApp(): boolean {
 
 export interface ListinoPizzeriaAppProps {
   onSwitchToCassa?: () => void;
-  onComandaClosedToCassa?: (order: OrderReceipt) => void;
+  onComandaClosedToCassa?: (
+    order: OrderReceipt,
+    options?: { autoPrint?: boolean }
+  ) => void;
 }
 
 export function ListinoPizzeriaApp({
@@ -1005,7 +1008,7 @@ export function ListinoPizzeriaApp({
       setOrdersSyncError(err);
     });
     if (onComandaClosedToCassa && !isStandalonePizzeriaApp) {
-      onComandaClosedToCassa(receipt);
+      onComandaClosedToCassa(receipt, { autoPrint: true });
     }
     return receipt;
   };
@@ -1028,6 +1031,26 @@ export function ListinoPizzeriaApp({
       void upsertOrderInSupabase(updated).then((err) => {
         setOrdersSyncError(err);
       });
+    }
+  };
+
+  const handleCloseStationAndSendToCassa = (
+    order: OrderReceipt,
+    station: OrderStation
+  ) => {
+    const currentTarget = ordersRef.current.find((o) => o.id === order.id) ?? order;
+    const updated = buildUpdatedStationOrder(currentTarget, station, 'completata');
+    lastLocalMutationAtRef.current = Date.now();
+    setOrders((prev) =>
+      prev.map((o) => (o.id === updated.id ? updated : o))
+    );
+    postOrdersBroadcast({ type: 'upsert', order: updated });
+    void upsertOrderInSupabase(updated).then((err) => {
+      setOrdersSyncError(err);
+    });
+    if (onComandaClosedToCassa && !isStandalonePizzeriaApp) {
+      setSubRegistryView(null);
+      onComandaClosedToCassa(updated, { autoPrint: true });
     }
   };
 
@@ -1855,7 +1878,7 @@ export function ListinoPizzeriaApp({
                 onComandaClosedToCassa && !isStandalonePizzeriaApp
                   ? (order) => {
                       setIsManagerOpen(false);
-                      onComandaClosedToCassa(order);
+                      onComandaClosedToCassa(order, { autoPrint: true });
                     }
                   : undefined
               }
@@ -1869,6 +1892,11 @@ export function ListinoPizzeriaApp({
               activeView={subRegistryView}
               onChangeView={setSubRegistryView}
               onUpdateStatus={handleUpdateStationStatus}
+              onCloseAndSendToCassa={
+                onComandaClosedToCassa && !isStandalonePizzeriaApp
+                  ? handleCloseStationAndSendToCassa
+                  : undefined
+              }
               onDeleteOrder={handleDeleteStationOrder}
               onClearStation={handleClearStation}
               onAddOrder={() => setOrderEditorState({ isOpen: true, order: null })}

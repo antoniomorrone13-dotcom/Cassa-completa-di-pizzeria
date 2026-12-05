@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  Calculator,
   Check,
   CheckCircle2,
   Clock,
@@ -29,6 +30,7 @@ interface KitchenSubRegistriesProps {
   activeView: SubRegistryView;
   onChangeView: (view: SubRegistryView) => void;
   onUpdateStatus: (orderId: string, station: OrderStation, status: OrderStatus) => void;
+  onCloseAndSendToCassa?: (order: OrderReceipt, station: OrderStation) => void;
   onDeleteOrder: (orderId: string, station: OrderStation) => void;
   onClearStation: (station: OrderStation) => void;
   onEditOrder?: (order: OrderReceipt) => void;
@@ -153,6 +155,7 @@ interface StationColumnProps {
   orders: OrderReceipt[];
   statusFilter: StatusFilter;
   onUpdateStatus: (orderId: string, station: OrderStation, status: OrderStatus) => void;
+  onCloseAndSendToCassa?: (order: OrderReceipt, station: OrderStation) => void;
   onDeleteOrder: (orderId: string, station: OrderStation) => void;
   onClearStation: (station: OrderStation) => void;
   onEditOrder?: (order: OrderReceipt) => void;
@@ -165,6 +168,7 @@ export function StationColumn({
   orders,
   statusFilter,
   onUpdateStatus,
+  onCloseAndSendToCassa,
   onDeleteOrder,
   onClearStation,
   onEditOrder,
@@ -428,6 +432,16 @@ export function StationColumn({
                         <span>Riapri ordine</span>
                       </button>
                     )}
+                    {onCloseAndSendToCassa && order.status !== 'annullata' && (
+                      <button
+                        type="button"
+                        onClick={() => onCloseAndSendToCassa(order, station)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-orange-700 hover:bg-orange-800 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                      >
+                        <Calculator className="w-3.5 h-3.5 shrink-0" />
+                        <span>Chiudi, Stampa e Vai in Cassa</span>
+                      </button>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
@@ -467,6 +481,7 @@ export function KitchenSubRegistries({
   activeView,
   onChangeView,
   onUpdateStatus,
+  onCloseAndSendToCassa,
   onDeleteOrder,
   onClearStation,
   onEditOrder,
@@ -663,6 +678,7 @@ export function KitchenSubRegistries({
           orders={orders}
           statusFilter={statusFilter}
           onUpdateStatus={onUpdateStatus}
+          onCloseAndSendToCassa={onCloseAndSendToCassa}
           onDeleteOrder={onDeleteOrder}
           onClearStation={onClearStation}
           onEditOrder={onEditOrder}
@@ -677,6 +693,7 @@ export function KitchenSubRegistries({
           orders={orders}
           statusFilter={statusFilter}
           onUpdateStatus={onUpdateStatus}
+          onCloseAndSendToCassa={onCloseAndSendToCassa}
           onDeleteOrder={onDeleteOrder}
           onClearStation={onClearStation}
           onEditOrder={onEditOrder}
@@ -692,6 +709,7 @@ export function KitchenSubRegistries({
             orders={orders}
             statusFilter={statusFilter}
             onUpdateStatus={onUpdateStatus}
+            onCloseAndSendToCassa={onCloseAndSendToCassa}
             onDeleteOrder={onDeleteOrder}
             onClearStation={onClearStation}
             onEditOrder={onEditOrder}
@@ -703,6 +721,7 @@ export function KitchenSubRegistries({
             orders={orders}
             statusFilter={statusFilter}
             onUpdateStatus={onUpdateStatus}
+            onCloseAndSendToCassa={onCloseAndSendToCassa}
             onDeleteOrder={onDeleteOrder}
             onClearStation={onClearStation}
             onEditOrder={onEditOrder}

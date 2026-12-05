@@ -39,6 +39,11 @@ import { playSoftCassaBeep } from './utils/posSound';
 
 type UnifiedAppMode = 'listino' | 'cassa';
 
+export interface PendingComandaTransfer {
+  order: OrderReceipt;
+  autoPrint?: boolean;
+}
+
 const PENDING_COMANDA_STORAGE_KEY = 'morrone_pending_comanda_cassa_v1';
 const POS_SETTINGS_STORAGE_KEY = 'fornobanco_settings_v1';
 
@@ -75,14 +80,28 @@ function loadStartupStoreSettings(): StoreSettings {
   }
 }
 
-function readStoredPendingComanda(): OrderReceipt | null {
+function readStoredPendingComanda(): PendingComandaTransfer | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw = window.localStorage.getItem(PENDING_COMANDA_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as OrderReceipt;
-    if (parsed && typeof parsed.id === 'string' && Array.isArray(parsed.items)) {
-      return parsed;
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === 'object') {
+      const maybeWrapper = parsed as Partial<PendingComandaTransfer>;
+      if (
+        maybeWrapper.order &&
+        typeof maybeWrapper.order.id === 'string' &&
+        Array.isArray(maybeWrapper.order.items)
+      ) {
+        return {
+          order: maybeWrapper.order,
+          autoPrint: maybeWrapper.autoPrint !== false,
+        };
+      }
+      const legacyOrder = parsed as OrderReceipt;
+      if (typeof legacyOrder.id === 'string' && Array.isArray(legacyOrder.items)) {
+        return { order: legacyOrder, autoPrint: true };
+      }
     }
   } catch {
     // ignore storage errors
@@ -119,9 +138,8 @@ function detectInitialAppMode(): UnifiedAppMode {
 export default function App() {
   const [activeApp, setActiveApp] = useState<UnifiedAppMode>(detectInitialAppMode);
   const [cassaInitialTab, setCassaInitialTab] = useState<PuntoCassaTab>('cassa');
-  const [pendingComandaForCassa, setPendingComandaForCassa] = useState<OrderReceipt | null>(
-    readStoredPendingComanda
-  );
+  const [pendingComandaForCassa, setPendingComandaForCassa] =
+    useState<PendingComandaTransfer | null>(readStoredPendingComanda);
   const [overdueStartup, setOverdueStartup] = useState<{
     activeSession: ActiveCashSessionSummary;
     receipts: Receipt[];
@@ -306,13 +324,20 @@ export default function App() {
   );
 
   const handleComandaClosedToCassa = useCallback(
-    (order: OrderReceipt) => {
+    (order: OrderReceipt, options?: { autoPrint?: boolean }) => {
+      const transfer: PendingComandaTransfer = {
+        order,
+        autoPrint: options?.autoPrint ?? true,
+      };
       try {
-        window.localStorage.setItem(PENDING_COMANDA_STORAGE_KEY, JSON.stringify(order));
+        window.localStorage.setItem(
+          PENDING_COMANDA_STORAGE_KEY,
+          JSON.stringify(transfer)
+        );
       } catch {
         // ignore storage quota errors
       }
-      setPendingComandaForCassa(order);
+      setPendingComandaForCassa(transfer);
       switchApp('cassa', 'cassa');
     },
     [switchApp]
@@ -324,7 +349,9 @@ export default function App() {
     } catch {
       // ignore storage errors
     }
-    setPendingComandaForCassa((prev) => (prev && prev.id === orderId ? null : prev));
+    setPendingComandaForCassa((prev) =>
+      prev && prev.order.id === orderId ? null : prev
+    );
   }, []);
 
   return (
