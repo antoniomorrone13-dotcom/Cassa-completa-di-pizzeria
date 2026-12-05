@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Copy,
   Download,
+  ExternalLink,
   FileCode2,
   FileText,
   Loader2,
@@ -24,9 +25,13 @@ import {
   buildCustomQ3xEndpoint,
   buildCustomQ3xPrinterStatusXml,
   isCapacitorNativeRuntime,
+  probeLocalCustomRtBridge,
   sendCustomQ3xXml,
 } from '../services/customQ3xRtService';
-import { buildLocalP3lBridgeScript } from '../services/hardwareBridge';
+import {
+  buildLocalP3lBridgeScript,
+  buildWindowsBatBridgeScript,
+} from '../services/hardwareBridge';
 import {
   buildEpsonFiscalEndpoint,
   buildEpsonNonFiscalTestXml,
@@ -87,6 +92,28 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
   const [unsentZCount, setUnsentZCount] = useState<number>(
     () => getUnsentZClosures().length
   );
+  const [bridgeStatus, setBridgeStatus] = useState<'checking' | 'active' | 'inactive'>(
+    'checking'
+  );
+  const [copiedTermuxCmd, setCopiedTermuxCmd] = useState<boolean>(false);
+  const isInsideIframe =
+    typeof window !== 'undefined' && window.self !== window.top;
+  const isAndroidDevice =
+    typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+
+  useEffect(() => {
+    let active = true;
+    const checkBridge = async () => {
+      const detected = await probeLocalCustomRtBridge();
+      if (active) {
+        setBridgeStatus(detected ? 'active' : 'inactive');
+      }
+    };
+    void checkBridge();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     setDraft(settings);
@@ -160,6 +187,9 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
       const result = await sendCustomQ3xXml(statusXml, normalized.customQ3x);
       setIsTesting(false);
       setTestResult(result);
+      if (result.bridgeActive !== undefined) {
+        setBridgeStatus(result.bridgeActive ? 'active' : 'inactive');
+      }
       if (result.simulated) setShowTestXml(true);
       return;
     }
@@ -255,19 +285,12 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
     }
   };
 
-  const handleDownloadPosBridge = () => {
-    const rtIp = draft.customQ3x.ipAddress.trim() || '192.168.1.103';
-    const cmdIp =
-      storeSettings?.connections?.comandaPrinter?.ipAddress || '192.168.16.95';
-    const cmdPort = storeSettings?.connections?.comandaPrinter?.port || 9100;
-    const script = buildLocalP3lBridgeScript(cmdIp, cmdPort, rtIp);
-    const blob = new Blob([script], {
-      type: 'application/javascript;charset=utf-8',
-    });
+  const triggerTextDownload = (content: string, fileName: string, mime: string) => {
+    const blob = new Blob([content], { type: mime });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'custom-pos-bridge.mjs';
+    link.download = fileName;
     link.style.display = 'none';
     document.body.appendChild(link);
     link.click();
@@ -275,6 +298,51 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
       link.remove();
       URL.revokeObjectURL(url);
     }, 1200);
+  };
+
+  const handleDownloadWindowsBatBridge = () => {
+    const rtIp = draft.customQ3x.ipAddress.trim() || '192.168.1.103';
+    const cmdIp =
+      storeSettings?.connections?.comandaPrinter?.ipAddress || '192.168.16.95';
+    const cmdPort = storeSettings?.connections?.comandaPrinter?.port || 9100;
+    const script = buildWindowsBatBridgeScript(cmdIp, cmdPort, rtIp);
+    triggerTextDownload(
+      script,
+      'Avvia-Bridge-Custom-RT.bat',
+      'application/x-msdos-program;charset=utf-8'
+    );
+  };
+
+  const handleDownloadPosBridge = () => {
+    const rtIp = draft.customQ3x.ipAddress.trim() || '192.168.1.103';
+    const cmdIp =
+      storeSettings?.connections?.comandaPrinter?.ipAddress || '192.168.16.95';
+    const cmdPort = storeSettings?.connections?.comandaPrinter?.port || 9100;
+    const script = buildLocalP3lBridgeScript(cmdIp, cmdPort, rtIp);
+    triggerTextDownload(
+      script,
+      'custom-pos-bridge.mjs',
+      'application/javascript;charset=utf-8'
+    );
+  };
+
+  const handleRecheckBridge = async () => {
+    setBridgeStatus('checking');
+    const detected = await probeLocalCustomRtBridge();
+    setBridgeStatus(detected ? 'active' : 'inactive');
+  };
+
+  const termuxCommand =
+    'termux-setup-storage && pkg update -y && pkg install nodejs -y && node ~/storage/downloads/custom-pos-bridge.mjs';
+
+  const handleCopyTermuxCommand = async () => {
+    try {
+      await navigator.clipboard.writeText(termuxCommand);
+      setCopiedTermuxCmd(true);
+      window.setTimeout(() => setCopiedTermuxCmd(false), 2000);
+    } catch {
+      // Ignore clipboard errors in restricted frames
+    }
   };
 
   return (
@@ -486,13 +554,98 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
               </div>
             </div>
 
-            <div className="rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 flex flex-col gap-1">
-              <span className="text-[11px] font-semibold text-stone-500">
-                Endpoint Custom Q3X-F XML Web Services (client-side puro, zero server Node.js)
-              </span>
+            <div className="rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 flex flex-col gap-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-stone-500">
+                  Endpoint Custom Q3X-F XML Web Services
+                </span>
+                <span
+                  className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md ${
+                    bridgeStatus === 'active'
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : bridgeStatus === 'checking'
+                      ? 'bg-stone-200 text-stone-700'
+                      : 'bg-amber-100 text-amber-900'
+                  }`}
+                >
+                  {bridgeStatus === 'active'
+                    ? `${isAndroidDevice ? 'Bridge Android' : 'Bridge PC'}: Attivo (127.0.0.1:8081)`
+                    : bridgeStatus === 'checking'
+                    ? `Verifica ${isAndroidDevice ? 'Bridge Locale' : 'Bridge PC'}...`
+                    : `${isAndroidDevice ? 'Bridge Locale' : 'Bridge PC'}: Non rilevato`}
+                </span>
+              </div>
               <code className="font-mono-num text-xs font-bold text-stone-800 break-all">
                 {endpointPreview}
               </code>
+              {!capacitorDetected && (
+                <div className="pt-1 flex flex-wrap items-center gap-1.5">
+                  {isAndroidDevice ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleDownloadPosBridge}
+                        className="h-8 px-2.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Scarica Bridge Android (.mjs)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyTermuxCommand()}
+                        className="h-8 px-2.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-stone-700 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {copiedTermuxCmd ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-700" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {copiedTermuxCmd ? 'Comando Copiato' : 'Comando Termux'}
+                        </span>
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleDownloadWindowsBatBridge}
+                        className="h-8 px-2.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Scarica Bridge Windows (.bat)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDownloadPosBridge}
+                        className="h-8 px-2.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-stone-700 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Node (.mjs)</span>
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleRecheckBridge()}
+                    className="h-8 px-2.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-stone-700 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Verifica</span>
+                  </button>
+                  {isInsideIframe && typeof window !== 'undefined' && (
+                    <a
+                      href={window.location.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="h-8 px-2.5 rounded-lg border border-orange-300 bg-orange-50 hover:bg-orange-100 text-orange-900 text-[11px] font-bold inline-flex items-center gap-1"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      <span>Apri in Nuova Scheda</span>
+                    </a>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Mappatura Reparti IVA Custom Q3X-F */}
@@ -767,23 +920,83 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
                   {!testResult.ok &&
                     (testResult.errorCode === 'MIXED_CONTENT_OR_CORS' ||
                       testResult.errorCode === 'CORS_OR_NETWORK') && (
-                      <div className="mt-2.5 flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          onClick={handleDownloadPosBridge}
-                          className="h-9 px-3 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>Scarica Bridge PC (.mjs)</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleSelectWorkMode('simulation')}
-                          className="h-9 px-3 rounded-lg border border-red-300 bg-white hover:bg-red-100 text-red-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <WifiOff className="w-3.5 h-3.5" />
-                          <span>Passa a Simulazione Offline</span>
-                        </button>
+                      <div className="mt-2.5 space-y-2">
+                        {isAndroidDevice ? (
+                          <div className="text-[11px] font-semibold text-red-900 leading-snug space-y-1">
+                            <p>
+                              <strong>Monitor Android rilevato:</strong> da Chrome su pagina HTTPS non è consentito inviare XML diretti a{' '}
+                              <code className="font-mono-num">{endpointPreview}</code>.
+                            </p>
+                            <p>
+                              Per collegarla direttamente dal monitor Android hai 3 strade: 1) Installare il gestionale come{' '}
+                              <strong>APK Android Capacitor</strong> (usa <code className="font-mono-num">CapacitorHttp</code> nativo); 2) Avviare il Bridge su questo monitor con{' '}
+                              <strong>Termux</strong> (scarica <code className="font-mono-num">.mjs</code> + copia comando) aprendo l&apos;app in una nuova scheda Chrome; 3) Avviare il gestionale in locale via HTTP.
+                            </p>
+                          </div>
+                        ) : (
+                          <p className="text-[11px] font-semibold text-red-900 leading-snug">
+                            Come collegarla su PC Windows: 1) Se sei nell&apos;anteprima AI Studio aprila in una nuova scheda; 2) Scarica il file{' '}
+                            <code className="font-mono-num font-bold">Avvia-Bridge-Custom-RT.bat</code> e fai doppio clic per avviarlo (nessuna installazione richiesta).
+                          </p>
+                        )}
+                        <div className="flex flex-wrap gap-2">
+                          {isInsideIframe && typeof window !== 'undefined' && (
+                            <a
+                              href={window.location.href}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="h-9 px-3 rounded-lg bg-orange-700 hover:bg-orange-800 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              <span>Apri in Nuova Scheda</span>
+                            </a>
+                          )}
+                          {isAndroidDevice ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={handleDownloadPosBridge}
+                                className="h-9 px-3 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>Scarica Bridge (.mjs)</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleCopyTermuxCommand()}
+                                className="h-9 px-3 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-stone-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                              >
+                                {copiedTermuxCmd ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-700" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                                <span>
+                                  {copiedTermuxCmd
+                                    ? 'Comando Termux Copiato'
+                                    : 'Copia Comando Termux'}
+                                </span>
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={handleDownloadWindowsBatBridge}
+                              className="h-9 px-3 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>Scarica Bridge Windows (.bat)</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleSelectWorkMode('simulation')}
+                            className="h-9 px-3 rounded-lg border border-red-300 bg-white hover:bg-red-100 text-red-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <WifiOff className="w-3.5 h-3.5" />
+                            <span>Passa a Simulazione Offline</span>
+                          </button>
+                        </div>
                       </div>
                     )}
                 </div>

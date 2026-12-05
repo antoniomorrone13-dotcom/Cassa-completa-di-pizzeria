@@ -475,6 +475,8 @@ export interface CustomQ3xDispatchResult {
   ok: boolean;
   simulated: boolean;
   corsBlocked?: boolean;
+  inIframe?: boolean;
+  bridgeActive?: boolean;
   usedCapacitorHttp?: boolean;
   endpointUrl: string;
   xmlSent: string;
@@ -606,22 +608,26 @@ async function tryCustomRtViaBridgeOrLocalServer(
   }
 }
 
-async function isLocalPosBridgeActive(): Promise<boolean> {
-  try {
-    const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 450);
+export async function probeLocalCustomRtBridge(): Promise<string | null> {
+  const candidates = ['http://127.0.0.1:8081', 'http://localhost:8081'];
+  for (const baseUrl of candidates) {
     try {
-      const res = await fetch('http://127.0.0.1:8081/custom-rt', {
-        method: 'GET',
-        signal: controller.signal,
-      });
-      return res.ok;
-    } finally {
-      window.clearTimeout(timeoutId);
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 900);
+      try {
+        const res = await fetch(`${baseUrl}/custom-rt`, {
+          method: 'GET',
+          signal: controller.signal,
+        });
+        if (res.ok) return baseUrl;
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
+    } catch {
+      // try next candidate
     }
-  } catch {
-    return false;
   }
+  return null;
 }
 
 /**
@@ -712,10 +718,11 @@ export async function sendCustomQ3xXml(
     }
   }
 
-  // 2. Local PC Bridge (http://127.0.0.1:8081/custom-rt) if running on the cashier PC
-  if (await isLocalPosBridgeActive()) {
+  // 2. Local PC Bridge (http://127.0.0.1:8081/custom-rt or http://localhost:8081/custom-rt)
+  const activeBridgeBase = await probeLocalCustomRtBridge();
+  if (activeBridgeBase) {
     const bridgeRes = await tryCustomRtViaBridgeOrLocalServer(
-      'http://127.0.0.1:8081/custom-rt',
+      `${activeBridgeBase}/custom-rt`,
       settings.ipAddress,
       xmlPayload
     );
@@ -724,21 +731,23 @@ export async function sendCustomQ3xXml(
         return {
           ok: false,
           simulated: false,
+          bridgeActive: true,
           endpointUrl,
           xmlSent: xmlPayload,
           rawResponse: bridgeRes.body,
           errorCode: bridgeRes.statusCode
             ? `HTTP_${bridgeRes.statusCode}`
-            : 'BRIDGE_ERROR',
+            : 'BRIDGE_TARGET_UNREACHABLE',
           message:
             bridgeRes.error ||
-            `Custom Q3X-F RT (${settings.ipAddress}) non raggiungibile tramite Bridge PC Locale.`,
+            `Bridge PC attivo, ma la stampante ${settings.ipAddress} non risponde su LAN (controlla IP, cavo rete o accensione della cassa).`,
         };
       }
       const parsed = parseCustomQ3xXmlResponse(bridgeRes.body || '');
       return {
         ok: parsed.ok,
         simulated: false,
+        bridgeActive: true,
         endpointUrl,
         xmlSent: xmlPayload,
         rawResponse: bridgeRes.body,
@@ -838,22 +847,41 @@ export async function sendCustomQ3xXml(
     const isMixedContent =
       typeof window !== 'undefined' &&
       window.location.protocol === 'https:';
+    const inIframe =
+      typeof window !== 'undefined' && window.self !== window.top;
+    const isAndroid =
+      typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
     const rawMsg = err instanceof Error ? err.message : 'Failed to fetch';
     const likelyCorsOrMixed =
       rawMsg.toLowerCase().includes('fetch') ||
       rawMsg.toLowerCase().includes('network') ||
       rawMsg.toLowerCase().includes('cors');
 
+    let message: string;
+    if (inIframe) {
+      message = isAndroid
+        ? `Sei dentro l'anteprima AI Studio: su Android Chrome blocca le connessioni locali (${endpointUrl}). Apri il gestionale in una scheda dedicata di Chrome e usa l'APK Android Capacitor oppure il Bridge locale via Termux.`
+        : `Stai aprendo l'app dentro l'anteprima AI Studio (iframe): Chrome blocca l'accesso alla stampante locale (${endpointUrl}) e al Bridge PC. Apri il gestionale in una scheda dedicata del browser, poi avvia "Avvia-Bridge-Custom-RT.bat" sul PC.`;
+    } else if (isMixedContent) {
+      message = isAndroid
+        ? `Su Android, Chrome aperto su una pagina HTTPS blocca per sicurezza l'invio diretto verso ${endpointUrl}. Per collegare la Custom Q3X-F RT dal monitor Android servono: 1) APK Android con CapacitorHttp nativo (consigliato per cassa), oppure 2) Termux sul monitor Android con custom-pos-bridge.mjs attivo su 127.0.0.1:8081, oppure 3) Server locale HTTP sulla stessa rete.`
+        : `Bridge PC non rilevato su 127.0.0.1:8081 e il browser blocca la chiamata diretta HTTPS -> ${endpointUrl}. Scarica e avvia con doppio clic "Avvia-Bridge-Custom-RT.bat" sul PC Windows (oppure passa a Simulazione Offline).`;
+    } else {
+      message = isAndroid
+        ? `Impossibile raggiungere Custom Q3X-F RT su ${endpointUrl} (${rawMsg}). Verifica Wi-Fi/LAN su Android oppure usa APK Android Capacitor / Termux Bridge.`
+        : `Impossibile raggiungere Custom Q3X-F RT su ${endpointUrl} (${rawMsg}). Scarica e avvia "Avvia-Bridge-Custom-RT.bat" sul PC o verifica l'IP della stampante.`;
+    }
+
     return {
       ok: false,
       simulated: false,
       corsBlocked: likelyCorsOrMixed || isMixedContent,
+      inIframe,
+      bridgeActive: false,
       endpointUrl,
       xmlSent: xmlPayload,
       errorCode: isMixedContent ? 'MIXED_CONTENT_OR_CORS' : 'CORS_OR_NETWORK',
-      message: isMixedContent
-        ? `Il browser blocca per sicurezza le chiamate da una pagina HTTPS verso l'IP locale HTTP (${endpointUrl}). Soluzioni: 1) Avvia il "Bridge PC (.mjs)" sul PC cassa, oppure 2) Usa l'APK Android Capacitor, oppure 3) Passa a "Simulazione (Test Offline)" per fare prove.`
-        : `Impossibile raggiungere Custom Q3X-F RT su ${endpointUrl} (${rawMsg}). Avvia il "Bridge PC (.mjs)" o verifica che l'IP sia sulla stessa rete Wi-Fi/LAN.`,
+      message,
     };
   } finally {
     window.clearTimeout(timeoutId);

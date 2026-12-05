@@ -1739,6 +1739,170 @@ server.listen(LISTEN_PORT, '0.0.0.0', () => {
 `;
 }
 
+function encodePowerShellCommandBase64(script: string): string {
+  const bytes = new Uint8Array(script.length * 2);
+  for (let i = 0; i < script.length; i += 1) {
+    const code = script.charCodeAt(i);
+    bytes[i * 2] = code & 0xff;
+    bytes[i * 2 + 1] = (code >> 8) & 0xff;
+  }
+  return bytesToBase64(bytes);
+}
+
+export function buildWindowsBatBridgeScript(
+  defaultIp: string = '192.168.16.95',
+  defaultPort: number = 9100,
+  defaultRtIp: string = '192.168.1.103'
+): string {
+  const safeIp = (defaultIp.trim() || '192.168.16.95').replace(/'/g, '');
+  const safePort = Number.isInteger(defaultPort) && defaultPort > 0 ? defaultPort : 9100;
+  const safeRtIp = (defaultRtIp.trim() || '192.168.1.103').replace(/'/g, '');
+
+  const psScript = `
+$ErrorActionPreference = 'Stop'
+$defaultCmdIp = '${safeIp}'
+$defaultCmdPort = ${safePort}
+$defaultRtIp = '${safeRtIp}'
+$listener = New-Object System.Net.HttpListener
+$listener.Prefixes.Add('http://127.0.0.1:8081/')
+try { $listener.Prefixes.Add('http://localhost:8081/') } catch {}
+$listener.Start()
+Write-Host '============================================================' -ForegroundColor Cyan
+Write-Host ' Bridge Stampante POS attivo su http://127.0.0.1:8081' -ForegroundColor Green
+Write-Host (' Custom Q3X-F RT: http://' + $defaultRtIp + '/xml/printer.htm') -ForegroundColor Yellow
+Write-Host (' Comande P3L:     ' + $defaultCmdIp + ':' + $defaultCmdPort) -ForegroundColor Yellow
+Write-Host ' NON CHIUDERE questa finestra mentre usi la cassa.' -ForegroundColor White
+Write-Host '============================================================' -ForegroundColor Cyan
+
+while ($listener.IsListening) {
+  $ctx = $listener.GetContext()
+  $req = $ctx.Request
+  $res = $ctx.Response
+  try {
+    $res.Headers.Add('Access-Control-Allow-Origin', '*')
+    $res.Headers.Add('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+    $res.Headers.Add('Access-Control-Allow-Headers', 'Content-Type')
+    $res.Headers.Add('Access-Control-Allow-Private-Network', 'true')
+
+    if ($req.HttpMethod -eq 'OPTIONS') {
+      $res.StatusCode = 204
+      $res.Close()
+      continue
+    }
+
+    $path = $req.Url.AbsolutePath.ToLower()
+    if ($req.HttpMethod -eq 'GET') {
+      $out = @{ ok = $true; rtTarget = ('http://' + $defaultRtIp + '/xml/printer.htm'); target = ($defaultCmdIp + ':' + $defaultCmdPort) } | ConvertTo-Json -Compress
+      $buf = [System.Text.Encoding]::UTF8.GetBytes($out)
+      $res.ContentType = 'application/json; charset=utf-8'
+      $res.StatusCode = 200
+      $res.OutputStream.Write($buf, 0, $buf.Length)
+      $res.Close()
+      continue
+    }
+
+    $srReq = New-Object System.IO.StreamReader($req.InputStream, [System.Text.Encoding]::UTF8)
+    $rawBody = $srReq.ReadToEnd()
+    $srReq.Close()
+    $data = $rawBody | ConvertFrom-Json
+
+    if ($path -eq '/custom-rt') {
+      $targetIp = if ($data.ipAddress) { [string]$data.ipAddress } else { $defaultRtIp }
+      $targetIp = ($targetIp -replace '^https?://', '' -replace '/.*$', '').Trim()
+      $xml = [string]$data.xmlPayload
+      $rtUrl = 'http://' + $targetIp + '/xml/printer.htm'
+      $webReq = [System.Net.HttpWebRequest]::Create($rtUrl)
+      $webReq.Method = 'POST'
+      $webReq.ContentType = 'text/xml; charset=utf-8'
+      $webReq.Timeout = 9000
+      $webReq.KeepAlive = $false
+      $xmlBytes = [System.Text.Encoding]::UTF8.GetBytes($xml)
+      $webReq.ContentLength = $xmlBytes.Length
+      $reqStream = $webReq.GetRequestStream()
+      $reqStream.Write($xmlBytes, 0, $xmlBytes.Length)
+      $reqStream.Close()
+      $rtBody = ''
+      $statusCode = 200
+      try {
+        $webRes = [System.Net.HttpWebResponse]$webReq.GetResponse()
+        $sr = New-Object System.IO.StreamReader($webRes.GetResponseStream(), [System.Text.Encoding]::UTF8)
+        $rtBody = $sr.ReadToEnd()
+        $sr.Close()
+        $statusCode = [int]$webRes.StatusCode
+        $webRes.Close()
+      } catch [System.Net.WebException] {
+        if ($_.Exception.Response) {
+          $errRes = [System.Net.HttpWebResponse]$_.Exception.Response
+          $sr = New-Object System.IO.StreamReader($errRes.GetResponseStream(), [System.Text.Encoding]::UTF8)
+          $rtBody = $sr.ReadToEnd()
+          $sr.Close()
+          $statusCode = [int]$errRes.StatusCode
+          $errRes.Close()
+        } else {
+          throw
+        }
+      }
+      if ($null -eq $rtBody) { $rtBody = '' }
+      $out = @{ ok = ($statusCode -ge 200 -and $statusCode -lt 300); statusCode = $statusCode; body = $rtBody } | ConvertTo-Json -Compress
+      $buf = [System.Text.Encoding]::UTF8.GetBytes($out)
+      $res.ContentType = 'application/json; charset=utf-8'
+      $res.StatusCode = 200
+      $res.OutputStream.Write($buf, 0, $buf.Length)
+      $res.Close()
+      continue
+    }
+
+    $cmdHost = if ($data.ipAddress) { [string]$data.ipAddress } else { $defaultCmdIp }
+    $cmdPort = if ($data.port) { [int]$data.port } else { $defaultCmdPort }
+    $tcp = New-Object System.Net.Sockets.TcpClient
+    $ar = $tcp.BeginConnect($cmdHost, $cmdPort, $null, $null)
+    if (-not $ar.AsyncWaitHandle.WaitOne(5000, $false)) {
+      $tcp.Close()
+      throw ('Timeout connessione TCP ' + $cmdHost + ':' + $cmdPort)
+    }
+    $tcp.EndConnect($ar)
+    if ([string]$data.action -eq 'TEST_CONNECTION') {
+      $tcp.Close()
+      $out = @{ ok = $true; host = $cmdHost; port = $cmdPort } | ConvertTo-Json -Compress
+    } else {
+      $rawBytes = [System.Convert]::FromBase64String([string]$data.escPosBase64)
+      $ns = $tcp.GetStream()
+      $ns.Write($rawBytes, 0, $rawBytes.Length)
+      $ns.Flush()
+      $tcp.Close()
+      $out = @{ ok = $true; host = $cmdHost; port = $cmdPort; bytesSent = $rawBytes.Length } | ConvertTo-Json -Compress
+    }
+    $buf = [System.Text.Encoding]::UTF8.GetBytes($out)
+    $res.ContentType = 'application/json; charset=utf-8'
+    $res.StatusCode = 200
+    $res.OutputStream.Write($buf, 0, $buf.Length)
+    $res.Close()
+  } catch {
+    $errMsg = $_.Exception.Message
+    Write-Host ('[ERRORE] ' + $errMsg) -ForegroundColor Red
+    $out = @{ ok = $false; error = $errMsg } | ConvertTo-Json -Compress
+    $buf = [System.Text.Encoding]::UTF8.GetBytes($out)
+    $res.ContentType = 'application/json; charset=utf-8'
+    $res.StatusCode = 502
+    $res.OutputStream.Write($buf, 0, $buf.Length)
+    $res.Close()
+  }
+}
+`.trim();
+
+  const encoded = encodePowerShellCommandBase64(psScript);
+  return [
+    '@echo off',
+    'title Bridge Stampante Custom Q3X-F RT - Panificio Morrone',
+    'echo Avvio Bridge Locale POS in corso...',
+    `powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encoded}`,
+    'echo.',
+    'echo Il Bridge si e fermato. Premi un tasto per chiudere.',
+    'pause >nul',
+    '',
+  ].join('\r\n');
+}
+
 export function buildComandaEscPosPayload(
   config: ComandaPrinterConfig,
   payload: ComandaPrintPayload
