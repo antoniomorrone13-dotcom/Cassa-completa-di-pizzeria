@@ -91,23 +91,29 @@ function readStoredPendingComanda(): OrderReceipt | null {
 }
 
 function detectInitialAppMode(): UnifiedAppMode {
-  if (typeof window === 'undefined') return 'listino';
+  if (typeof window === 'undefined') return 'cassa';
   const params = new URLSearchParams(window.location.search);
   const appParam = (params.get('app') ?? params.get('view') ?? '')
     .trim()
     .toLowerCase();
+  if (appParam === 'listino' || appParam === 'pizzeria' || appParam === 'registro-pizzeria') {
+    return 'listino';
+  }
   if (appParam === 'cassa' || appParam === 'pos' || appParam === 'punto-cassa') {
     return 'cassa';
   }
   const cleanPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+  if (cleanPath === '/listino' || cleanPath === '/registro-pizzeria' || cleanPath === '/pizzeria') {
+    return 'listino';
+  }
   if (cleanPath === '/cassa' || cleanPath === '/pos' || cleanPath === '/punto-cassa') {
     return 'cassa';
   }
   const cleanHash = window.location.hash.replace(/^#/, '').toLowerCase();
-  if (cleanHash === 'cassa' || cleanHash === 'pos' || cleanHash === 'punto-cassa') {
-    return 'cassa';
+  if (cleanHash === 'listino' || cleanHash === 'registro-pizzeria' || cleanHash === 'pizzeria') {
+    return 'listino';
   }
-  return 'listino';
+  return 'cassa';
 }
 
 export default function App() {
@@ -185,18 +191,12 @@ export default function App() {
     }
     try {
       const nextUrl = new URL(window.location.href);
-      if (nextApp === 'cassa') {
-        nextUrl.searchParams.set('app', 'cassa');
+      if (nextApp === 'listino') {
+        nextUrl.searchParams.set('app', 'listino');
         nextUrl.searchParams.delete('view');
       } else {
-        const currentAppParam = (nextUrl.searchParams.get('app') ?? '').toLowerCase();
-        if (currentAppParam !== 'pizzeria' && currentAppParam !== 'registro-pizzeria') {
-          nextUrl.searchParams.delete('app');
-        }
+        nextUrl.searchParams.delete('app');
         nextUrl.searchParams.delete('view');
-        if (currentAppParam === 'pizzeria' || currentAppParam === 'registro-pizzeria') {
-          nextUrl.searchParams.delete('app');
-        }
       }
       window.history.pushState(null, '', nextUrl.toString());
     } catch {

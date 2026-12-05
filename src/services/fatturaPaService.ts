@@ -13,7 +13,22 @@ import {
 import { calculateLineTotal, roundCurrency } from '../utils/posCalculations';
 
 export const FATTURE_STORAGE_KEY = 'morrone_fatture_emesse_v1';
+export const FATTURE_PURGE_RESET_KEY = 'morrone_purge_local_fatture_v3';
 export const ARUBA_SETTINGS_STORAGE_KEY = 'morrone_aruba_sdi_settings_v1';
+
+function ensureOneTimeFatturePurge(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (window.localStorage.getItem(FATTURE_PURGE_RESET_KEY) !== '1') {
+      window.localStorage.removeItem(FATTURE_STORAGE_KEY);
+      window.localStorage.setItem(FATTURE_PURGE_RESET_KEY, '1');
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+ensureOneTimeFatturePurge();
 
 export const ARUBA_UPLOAD_REMINDER_MESSAGE =
   "Fattura salvata: scarica l'XML e caricalo su Aruba Fatturazione Elettronica";
@@ -471,6 +486,7 @@ ${riepilogoXml}
 
 export function loadIssuedInvoices(): FatturaEmessa[] {
   if (typeof window === 'undefined') return [];
+  ensureOneTimeFatturePurge();
   try {
     const raw = window.localStorage.getItem(FATTURE_STORAGE_KEY);
     if (!raw) return [];
@@ -493,6 +509,18 @@ export function saveIssuedInvoices(list: FatturaEmessa[]): void {
   } catch {
     // Ignore quota errors
   }
+}
+
+export function clearIssuedInvoices(): FatturaEmessa[] {
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(FATTURE_STORAGE_KEY);
+      window.localStorage.setItem(FATTURE_PURGE_RESET_KEY, '1');
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  return [];
 }
 
 export function getNextInvoiceNumber(existing: FatturaEmessa[]): {

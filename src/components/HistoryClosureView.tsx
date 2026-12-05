@@ -40,6 +40,7 @@ import {
 } from '../services/zClosureRegisterService';
 import {
   ActiveCashSessionSummary,
+  CashMovement,
   CashSession,
   EpsonFiscalSettings,
   Receipt,
@@ -62,6 +63,7 @@ interface HistoryClosureViewProps {
   epsonSettings?: EpsonFiscalSettings;
   fattureCount?: number;
   activeSession: ActiveCashSessionSummary | null;
+  movements?: CashMovement[];
   closedSessions: CashSession[];
   isClosingSession: boolean;
   sessionError: string | null;
@@ -74,6 +76,7 @@ interface HistoryClosureViewProps {
     noteChiusura: string
   ) => Promise<void>;
   onClearClosedSessions?: () => Promise<void>;
+  onClearCashMovements?: () => Promise<void>;
   onVoidReceipt: (receiptId: string) => void;
   onInspectReceipt: (receipt: Receipt) => void;
   onRefreshData?: () => void;
@@ -86,6 +89,7 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
   epsonSettings,
   fattureCount = 0,
   activeSession,
+  movements = [],
   closedSessions,
   isClosingSession,
   sessionError,
@@ -94,6 +98,7 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
   onOpenFatture,
   onCloseCashSession,
   onClearClosedSessions,
+  onClearCashMovements,
   onVoidReceipt,
   onInspectReceipt,
   onRefreshData,
@@ -450,12 +455,13 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
   };
 
   const handleClearClosedSessions = async () => {
-    if (!onClearClosedSessions || clearingClosedSessions) return;
+    const clearFn = onClearCashMovements || onClearClosedSessions;
+    if (!clearFn || clearingClosedSessions) return;
     setClearingClosedSessions(true);
     try {
-      await onClearClosedSessions();
+      await clearFn();
       setConfirmClearClosedSessions(false);
-      setLastClosedBanner('Storico chiusure passate cancellato.');
+      setLastClosedBanner('Movimenti cassa cancellati.');
     } catch {
       // error displayed via sessionError prop
     } finally {
@@ -1515,7 +1521,7 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
           </div>
         ) : (
           <div className="overflow-x-auto pos-scroll">
-            <table className="w-full text-left border-collapse min-w-[820px]">
+            <table className="w-full text-left border-collapse min-w-[920px]">
               <thead>
                 <tr className="border-b border-stone-200 bg-stone-50 text-[11px] font-bold text-stone-500 uppercase tracking-wider">
                   <th className="py-3 px-4">Chiusura Z</th>
@@ -1523,6 +1529,7 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
                   <th className="py-3 px-4">Ora Registrazione</th>
                   <th className="py-3 px-4">Dispositivo / Modalità</th>
                   <th className="py-3 px-4 text-right">Scontrini</th>
+                  <th className="py-3 px-4 text-right">Totale Lordo</th>
                   <th className="py-3 px-4">Stato Agenzia Entrate</th>
                   <th className="py-3 px-4 text-right">Dettaglio</th>
                 </tr>
@@ -1559,7 +1566,7 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
                         <td className="py-3.5 px-4 font-mono-num text-stone-900">
                           <div className="font-extrabold">{businessDayIt}</div>
                           <div className="text-[11px] font-sans text-stone-500">
-                            Singola chiusura giornaliera
+                            Chiusura giornaliera
                           </div>
                         </td>
                         <td className="py-3.5 px-4 font-mono-num text-stone-700">
@@ -1575,9 +1582,18 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
                           <div>{rec.receiptsCount} validi</div>
                           {rec.voidedCount > 0 && (
                             <div className="text-[11px] text-red-700">
-                              {rec.voidedCount} annullati
+                              {rec.voidedCount} annull. ({formatCurrency(rec.voidedTotal ?? 0)})
                             </div>
                           )}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono-num">
+                          <div className="font-extrabold text-stone-900">
+                            {formatCurrency(rec.totalGross ?? 0)}
+                          </div>
+                          <div className="text-[11px] text-stone-500">
+                            Cont. {formatCurrency(rec.cashTotal ?? 0)} · POS{' '}
+                            {formatCurrency(rec.cardTotal ?? 0)}
+                          </div>
                         </td>
                         <td className="py-3.5 px-4">
                           {isSent ? (
@@ -1621,7 +1637,7 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
                       </tr>
                       {isXmlOpen && (
                         <tr className="bg-stone-50">
-                          <td colSpan={7} className="p-4 space-y-2">
+                          <td colSpan={8} className="p-4 space-y-2">
                             <p className="text-xs font-semibold text-stone-700">
                               Esito: {rec.adEMessage} ({rec.endpointUrl})
                             </p>
@@ -1640,23 +1656,23 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
         )}
       </section>
 
-      {/* Storico delle Chiusure Passate */}
+      {/* Movimenti cassa */}
       <section className="bg-white rounded-2xl border border-stone-200 overflow-hidden">
         <div className="px-5 py-4 border-b border-stone-200 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <History className="w-5 h-5 text-orange-700" />
             <div>
               <h2 className="text-base font-extrabold text-stone-900">
-                Storico Chiusure Passate ({closedSessions.length})
+                Movimenti cassa ({movements.length})
               </h2>
               <p className="text-xs text-stone-500">
-                Sessioni giornaliere archiviate con stato = chiusa
+                Elenco completo di vendite, entrate e uscite registrate in cassa
               </p>
             </div>
           </div>
 
-          {onClearClosedSessions &&
-            closedSessions.length > 0 &&
+          {(onClearCashMovements || onClearClosedSessions) &&
+            (movements.length > 0 || closedSessions.length > 0) &&
             (confirmClearClosedSessions ? (
               <div className="flex items-center gap-1.5">
                 <button
@@ -1686,85 +1702,158 @@ export const HistoryClosureView: React.FC<HistoryClosureViewProps> = ({
                 className="h-9 px-3 rounded-xl border border-red-200 bg-white hover:bg-red-50 text-red-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>Cancella Storico</span>
+                <span>Cancella Movimenti</span>
               </button>
             ))}
         </div>
 
-        {closedSessions.length === 0 ? (
+        {movements.length === 0 && closedSessions.length === 0 ? (
           <div className="py-12 px-6 text-center">
             <p className="text-sm font-bold text-stone-700">
-              Nessuna chiusura giornaliera archiviata
+              Nessun movimento di cassa registrato
             </p>
             <p className="text-xs text-stone-500 mt-1">
-              Quando confermerai una chiusura cassa, i totali e le differenze appariranno qui.
+              Vendite, entrate e uscite di cassa appariranno qui automaticamente.
             </p>
           </div>
         ) : (
-          <div className="overflow-x-auto pos-scroll">
-            <table className="w-full text-left border-collapse min-w-[760px]">
-              <thead>
-                <tr className="border-b border-stone-200 bg-stone-50 text-[11px] font-bold text-stone-500 uppercase tracking-wider">
-                  <th className="py-3 px-4">Sessione</th>
-                  <th className="py-3 px-4">Apertura → Chiusura</th>
-                  <th className="py-3 px-4 text-right">Fondo Iniziale</th>
-                  <th className="py-3 px-4 text-right">Contanti Attesi</th>
-                  <th className="py-3 px-4 text-right">Contanti Contati</th>
-                  <th className="py-3 px-4 text-right">Totale Carta</th>
-                  <th className="py-3 px-4 text-right">Differenza</th>
-                  <th className="py-3 px-4">Note</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-stone-100 text-xs">
-                {closedSessions.map((s) => {
-                  const diff = s.differenza ?? 0;
-                  return (
-                    <tr key={s.id} className="hover:bg-stone-50/70">
-                      <td className="py-3.5 px-4 font-mono-num font-extrabold text-stone-900">
-                        #{s.id.length > 10 ? s.id.slice(0, 8).toUpperCase() : s.id}
-                      </td>
-                      <td className="py-3.5 px-4 font-mono-num text-stone-600">
-                        <div>{formatDateTime(s.aperturaOra)}</div>
-                        <div className="text-[11px] text-stone-400">
-                          → {s.chiusuraOra ? formatDateTime(s.chiusuraOra) : '—'}
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-mono-num font-semibold text-stone-700">
-                        {formatCurrency(s.fondoIniziale)}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-mono-num font-bold text-stone-900">
-                        {formatCurrency(s.totaleContantiAtteso)}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-mono-num font-bold text-stone-900">
-                        {s.totaleContantiContati !== null
-                          ? formatCurrency(s.totaleContantiContati)
-                          : '—'}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-mono-num font-bold text-stone-900">
-                        {formatCurrency(s.totaleCarta)}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-mono-num font-extrabold">
-                        <span
-                          className={
-                            diff < 0
-                              ? 'text-red-700'
-                              : diff > 0
-                              ? 'text-amber-800'
-                              : 'text-emerald-700'
-                          }
-                        >
-                          {diff > 0 ? '+' : ''}
-                          {formatCurrency(diff)}
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 text-stone-600 max-w-[220px] truncate">
-                        {s.noteChiusura || '—'}
-                      </td>
+          <div className="divide-y divide-stone-200">
+            {movements.length > 0 && (
+              <div className="overflow-x-auto pos-scroll">
+                <table className="w-full text-left border-collapse min-w-[760px]">
+                  <thead>
+                    <tr className="border-b border-stone-200 bg-stone-50 text-[11px] font-bold text-stone-500 uppercase tracking-wider">
+                      <th className="py-3 px-4">Data / Ora</th>
+                      <th className="py-3 px-4">Tipo</th>
+                      <th className="py-3 px-4">Metodo</th>
+                      <th className="py-3 px-4">Descrizione</th>
+                      <th className="py-3 px-4 text-right">Importo</th>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                  </thead>
+                  <tbody className="divide-y divide-stone-100 text-xs">
+                    {movements.map((mov) => {
+                      const isOut = mov.tipo === 'uscita';
+                      const tipoLabel =
+                        mov.tipo === 'vendita'
+                          ? 'Vendita'
+                          : mov.tipo === 'entrata'
+                          ? 'Entrata'
+                          : 'Uscita';
+                      return (
+                        <tr key={mov.id} className="hover:bg-stone-50/70">
+                          <td className="py-3 px-4 font-mono-num text-stone-600 whitespace-nowrap">
+                            {formatDateTime(mov.createdAt)}
+                          </td>
+                          <td className="py-3 px-4">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold text-[11px] ${
+                                isOut
+                                  ? 'bg-red-50 text-red-700 border border-red-200'
+                                  : mov.tipo === 'entrata'
+                                  ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                  : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                              }`}
+                            >
+                              {isOut ? (
+                                <ArrowUpCircle className="w-3 h-3" />
+                              ) : (
+                                <ArrowDownCircle className="w-3 h-3" />
+                              )}
+                              <span>{tipoLabel}</span>
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 font-semibold text-stone-700 whitespace-nowrap">
+                            {mov.metodoPagamento}
+                          </td>
+                          <td className="py-3 px-4 text-stone-800 max-w-[360px] truncate">
+                            {mov.descrizione}
+                          </td>
+                          <td
+                            className={`py-3 px-4 text-right font-mono-num font-extrabold whitespace-nowrap ${
+                              isOut ? 'text-red-700' : 'text-emerald-700'
+                            }`}
+                          >
+                            {isOut ? '-' : '+'}
+                            {formatCurrency(mov.importo)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {closedSessions.length > 0 && (
+              <div className="overflow-x-auto pos-scroll bg-stone-50/40">
+                <div className="px-4 py-2.5 border-b border-stone-200 text-[11px] font-bold text-stone-500 uppercase tracking-wider">
+                  Turni di cassa chiusi ({closedSessions.length})
+                </div>
+                <table className="w-full text-left border-collapse min-w-[760px]">
+                  <thead>
+                    <tr className="border-b border-stone-200 bg-stone-50 text-[11px] font-bold text-stone-500 uppercase tracking-wider">
+                      <th className="py-2.5 px-4">Sessione</th>
+                      <th className="py-2.5 px-4">Apertura → Chiusura</th>
+                      <th className="py-2.5 px-4 text-right">Fondo Iniziale</th>
+                      <th className="py-2.5 px-4 text-right">Contanti Attesi</th>
+                      <th className="py-2.5 px-4 text-right">Contanti Contati</th>
+                      <th className="py-2.5 px-4 text-right">Totale Carta</th>
+                      <th className="py-2.5 px-4 text-right">Differenza</th>
+                      <th className="py-2.5 px-4">Note</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-stone-100 text-xs">
+                    {closedSessions.map((s) => {
+                      const diff = s.differenza ?? 0;
+                      return (
+                        <tr key={s.id} className="hover:bg-stone-50/70">
+                          <td className="py-3 px-4 font-mono-num font-extrabold text-stone-900">
+                            #{s.id.length > 10 ? s.id.slice(0, 8).toUpperCase() : s.id}
+                          </td>
+                          <td className="py-3 px-4 font-mono-num text-stone-600">
+                            <div>{formatDateTime(s.aperturaOra)}</div>
+                            <div className="text-[11px] text-stone-400">
+                              → {s.chiusuraOra ? formatDateTime(s.chiusuraOra) : '—'}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono-num font-semibold text-stone-700">
+                            {formatCurrency(s.fondoIniziale)}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono-num font-bold text-stone-900">
+                            {formatCurrency(s.totaleContantiAtteso)}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono-num font-bold text-stone-900">
+                            {s.totaleContantiContati !== null
+                              ? formatCurrency(s.totaleContantiContati)
+                              : '—'}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono-num font-bold text-stone-900">
+                            {formatCurrency(s.totaleCarta)}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono-num font-extrabold">
+                            <span
+                              className={
+                                diff < 0
+                                  ? 'text-red-700'
+                                  : diff > 0
+                                  ? 'text-amber-800'
+                                  : 'text-emerald-700'
+                              }
+                            >
+                              {diff > 0 ? '+' : ''}
+                              {formatCurrency(diff)}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-stone-600 max-w-[220px] truncate">
+                            {s.noteChiusura || '—'}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
       </section>

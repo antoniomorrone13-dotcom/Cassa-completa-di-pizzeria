@@ -47,7 +47,6 @@ interface PaymentDispatchModalProps {
   onCompleted: (receipt: Receipt) => void;
   onCancel: (hadConnectionError?: boolean) => void;
   onOpenSettings?: () => void;
-  onOpenImpostazioniCassa?: () => void;
   onEpsonRealPrintSuccess?: (message: string) => void;
 }
 
@@ -61,7 +60,6 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
   onCompleted,
   onCancel,
   onOpenSettings,
-  onOpenImpostazioniCassa,
   onEpsonRealPrintSuccess,
 }) => {
   const [posStatus, setPosStatus] = useState<StepStatus>('idle');
@@ -241,11 +239,11 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
         onConfirmCloseReceipt={() => onCompleted(job.receiptDraft)}
         onCancel={() => onCancel(false)}
         onOpenImpostazioniCassa={
-          onOpenImpostazioniCassa
+          onOpenSettings
             ? () => {
                 cancelledRef.current = true;
                 onCancel(false);
-                onOpenImpostazioniCassa();
+                onOpenSettings();
               }
             : undefined
         }
@@ -508,17 +506,13 @@ export const PaymentDispatchModal: React.FC<PaymentDispatchModalProps> = ({
                 </>
               )}
 
-              {(onOpenImpostazioniCassa || onOpenSettings) && (
+              {onOpenSettings && (
                 <button
                   type="button"
                   onClick={() => {
                     cancelledRef.current = true;
                     onCancel(true);
-                    if (onOpenImpostazioniCassa) {
-                      onOpenImpostazioniCassa();
-                    } else {
-                      onOpenSettings?.();
-                    }
+                    onOpenSettings();
                   }}
                   className="w-full h-11 px-4 rounded-xl border border-stone-300 bg-white hover:bg-stone-50 text-stone-800 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
                 >

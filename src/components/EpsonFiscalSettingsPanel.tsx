@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Download,
   FileCode2,
   FileText,
   Loader2,
@@ -25,6 +26,7 @@ import {
   isCapacitorNativeRuntime,
   sendCustomQ3xXml,
 } from '../services/customQ3xRtService';
+import { buildLocalP3lBridgeScript } from '../services/hardwareBridge';
 import {
   buildEpsonFiscalEndpoint,
   buildEpsonNonFiscalTestXml,
@@ -251,6 +253,28 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
     } catch {
       // Ignore clipboard errors in restricted frames
     }
+  };
+
+  const handleDownloadPosBridge = () => {
+    const rtIp = draft.customQ3x.ipAddress.trim() || '192.168.1.103';
+    const cmdIp =
+      storeSettings?.connections?.comandaPrinter?.ipAddress || '192.168.16.95';
+    const cmdPort = storeSettings?.connections?.comandaPrinter?.port || 9100;
+    const script = buildLocalP3lBridgeScript(cmdIp, cmdPort, rtIp);
+    const blob = new Blob([script], {
+      type: 'application/javascript;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'custom-pos-bridge.mjs';
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    window.setTimeout(() => {
+      link.remove();
+      URL.revokeObjectURL(url);
+    }, 1200);
   };
 
   return (
@@ -740,6 +764,28 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
                       Codice: {testResult.errorCode}
                     </p>
                   )}
+                  {!testResult.ok &&
+                    (testResult.errorCode === 'MIXED_CONTENT_OR_CORS' ||
+                      testResult.errorCode === 'CORS_OR_NETWORK') && (
+                      <div className="mt-2.5 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={handleDownloadPosBridge}
+                          className="h-9 px-3 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Scarica Bridge PC (.mjs)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSelectWorkMode('simulation')}
+                          className="h-9 px-3 rounded-lg border border-red-300 bg-white hover:bg-red-100 text-red-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <WifiOff className="w-3.5 h-3.5" />
+                          <span>Passa a Simulazione Offline</span>
+                        </button>
+                      </div>
+                    )}
                 </div>
               </div>
 

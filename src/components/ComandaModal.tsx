@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ChefHat, Download, Loader2, Printer, Share2, X } from 'lucide-react';
 import {
+  ComandaPrintPayload,
   buildComandaEscPosPayload,
   renderComandaThermalPng,
   sendComandaToPrinter,
@@ -9,6 +10,7 @@ import {
 } from '../services/hardwareBridge';
 import { CartItem, ComandaPrinterConfig, StoreSettings } from '../types/pos';
 import { formatWeightOrQty } from '../utils/posCalculations';
+import { OrderBarcode, getOrderBarcodeValue } from './OrderBarcode';
 
 interface ComandaModalProps {
   isOpen: boolean;
@@ -16,6 +18,14 @@ interface ComandaModalProps {
   nextProgressiveNumber: number;
   storeSettings: StoreSettings;
   comandaPrinter?: ComandaPrinterConfig;
+  orderNumber?: string;
+  deliveryMode?: string;
+  tableNumber?: number;
+  pickupDate?: string;
+  pickupTime?: string;
+  customerName?: string;
+  totalAmount?: number;
+  subtotalAmount?: number;
   initialFeedback?: {
     ok: boolean;
     text: string;
@@ -30,6 +40,14 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
   nextProgressiveNumber,
   storeSettings,
   comandaPrinter,
+  orderNumber,
+  deliveryMode,
+  tableNumber,
+  pickupDate,
+  pickupTime,
+  customerName,
+  totalAmount,
+  subtotalAmount,
   initialFeedback = null,
   onClose,
 }) => {
@@ -39,12 +57,21 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
     text: string;
     showFallbacks?: boolean;
   } | null>(null);
+  const [draftMode, setDraftMode] = useState<'asporto' | 'tavolo'>('asporto');
+  const [draftTable, setDraftTable] = useState<string>('');
+  const [draftPickupTime, setDraftPickupTime] = useState<string>('SUBITO');
 
   useEffect(() => {
     if (!isOpen) return;
     setSending(false);
     setFeedback(initialFeedback ?? null);
-  }, [isOpen, initialFeedback]);
+    const hasTable = typeof tableNumber === 'number' && tableNumber > 0;
+    setDraftMode(
+      hasTable || deliveryMode === 'tavolo' ? 'tavolo' : 'asporto'
+    );
+    setDraftTable(hasTable ? String(tableNumber) : '');
+    setDraftPickupTime((pickupTime || '').trim() || 'SUBITO');
+  }, [isOpen, initialFeedback, deliveryMode, tableNumber, pickupTime]);
 
   if (!isOpen) return null;
 
@@ -55,6 +82,52 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
     hour: '2-digit',
     minute: '2-digit',
   });
+
+  const resolvedOrderNumber =
+    (orderNumber || '').trim() || String(nextProgressiveNumber).padStart(3, '0');
+  const parsedTable =
+    draftMode === 'tavolo' && draftTable.trim()
+      ? Number.parseInt(draftTable.trim(), 10)
+      : undefined;
+  const validTableNumber =
+    typeof parsedTable === 'number' && Number.isFinite(parsedTable) && parsedTable > 0
+      ? parsedTable
+      : undefined;
+  const resolvedPickupTime = draftPickupTime.trim() || 'SUBITO';
+  const resolvedServiceLabel = validTableNumber
+    ? `Tavolo n. ${validTableNumber}`
+    : draftMode === 'tavolo'
+    ? 'Tavolo'
+    : 'Asporto';
+  const resolvedPickupLabel = [
+    (pickupDate || '').trim(),
+    resolvedPickupTime.toUpperCase() === 'SUBITO'
+      ? 'SUBITO'
+      : `ore ${resolvedPickupTime}`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const resolvedBarcodeValue = getOrderBarcodeValue(
+    resolvedOrderNumber,
+    totalAmount,
+    subtotalAmount
+  );
+
+  const comandaPayload: ComandaPrintPayload = {
+    items,
+    progressiveNumber: nextProgressiveNumber,
+    storeSettings,
+    orderNumber: resolvedOrderNumber,
+    deliveryMode: draftMode,
+    tableNumber: validTableNumber,
+    pickupDate,
+    pickupTime: resolvedPickupTime,
+    customerName,
+    totalAmount,
+    subtotalAmount,
+    barcodeValue: resolvedBarcodeValue,
+  };
 
   const hasDedicatedPrinter = Boolean(comandaPrinter?.enabled);
   const canNativeShare =
@@ -72,11 +145,7 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
 
   const handleDownloadComandaPng = async () => {
     try {
-      const { dataUrl, fileName } = await renderComandaThermalPng({
-        items,
-        progressiveNumber: nextProgressiveNumber,
-        storeSettings,
-      });
+      const { dataUrl, fileName } = await renderComandaThermalPng(comandaPayload);
       triggerPngDownload(dataUrl, fileName);
       setFeedback({
         ok: true,
@@ -97,11 +166,7 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
 
   const handleShareComanda = async () => {
     try {
-      const { blob, dataUrl, fileName } = await renderComandaThermalPng({
-        items,
-        progressiveNumber: nextProgressiveNumber,
-        storeSettings,
-      });
+      const { blob, dataUrl, fileName } = await renderComandaThermalPng(comandaPayload);
       const pngFile = new File([blob], fileName, { type: 'image/png' });
       const navWithShare = navigator as Navigator & {
         canShare?: (data: ShareData) => boolean;
@@ -109,7 +174,7 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
 
       if (canNativeShare && navWithShare.canShare?.({ files: [pngFile] })) {
         await navigator.share({
-          title: `Comanda #${String(nextProgressiveNumber).padStart(3, '0')}`,
+          title: `Comanda #${resolvedOrderNumber}`,
           files: [pngFile],
         });
         return;
@@ -118,8 +183,11 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
       if (canNativeShare) {
         const lines = [
           storeSettings.storeName,
-          `COMANDA LABORATORIO - Ordine #${String(nextProgressiveNumber).padStart(3, '0')}`,
+          `COMANDA LABORATORIO - Ordine #${resolvedOrderNumber}`,
           nowStr,
+          `SERVIZIO: ${resolvedServiceLabel}`,
+          `RITIRO: ${resolvedPickupLabel}`,
+          ...(customerName ? [`Cliente: ${customerName}`] : []),
           '--------------------------------',
           ...items.flatMap((item) => {
             const base = `${formatWeightOrQty(item.unit, item.quantityOrGrams)}  ${item.name}`;
@@ -129,9 +197,10 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
           }),
           '--------------------------------',
           `Totale righe: ${items.length}`,
+          `Codice: ${resolvedBarcodeValue}`,
         ];
         await navigator.share({
-          title: `Comanda #${String(nextProgressiveNumber).padStart(3, '0')}`,
+          title: `Comanda #${resolvedOrderNumber}`,
           text: lines.join('\n'),
         });
         return;
@@ -194,11 +263,7 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
 
   const triggerRawBtWithCheck = () => {
     if (!comandaPrinter) return;
-    const { base64 } = buildComandaEscPosPayload(comandaPrinter, {
-      items,
-      progressiveNumber: nextProgressiveNumber,
-      storeSettings,
-    });
+    const { base64 } = buildComandaEscPosPayload(comandaPrinter, comandaPayload);
     const target = `${comandaPrinter.ipAddress || '192.168.16.95'}:${
       comandaPrinter.port || 9100
     }`;
@@ -247,11 +312,7 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
 
     setSending(true);
     setFeedback(null);
-    const res = await sendComandaToPrinter(comandaPrinter, {
-      items,
-      progressiveNumber: nextProgressiveNumber,
-      storeSettings,
-    });
+    const res = await sendComandaToPrinter(comandaPrinter, comandaPayload);
     setSending(false);
     if (res.ok && res.rawBtIntentLaunched) {
       setFeedback({
@@ -326,6 +387,73 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
           </button>
         </div>
 
+        {/* Editable service/table & pickup time controls (not printed) */}
+        <div className="px-4 py-3 border-b border-stone-200 bg-white grid grid-cols-12 gap-2 shrink-0 print:hidden">
+          <div className="col-span-5">
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-500 mb-1">
+              Servizio
+            </label>
+            <div className="grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                onClick={() => setDraftMode('asporto')}
+                className={`h-8 rounded-lg text-[11px] font-bold border transition-colors ${
+                  draftMode === 'asporto'
+                    ? 'bg-stone-900 text-white border-stone-900'
+                    : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-50'
+                }`}
+              >
+                Asporto
+              </button>
+              <button
+                type="button"
+                onClick={() => setDraftMode('tavolo')}
+                className={`h-8 rounded-lg text-[11px] font-bold border transition-colors ${
+                  draftMode === 'tavolo'
+                    ? 'bg-stone-900 text-white border-stone-900'
+                    : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-50'
+                }`}
+              >
+                Tavolo
+              </button>
+            </div>
+          </div>
+          <div className="col-span-3">
+            <label
+              htmlFor="comanda-table-input"
+              className="block text-[10px] font-bold uppercase tracking-wider text-stone-500 mb-1"
+            >
+              N. Tavolo
+            </label>
+            <input
+              id="comanda-table-input"
+              type="number"
+              min={1}
+              disabled={draftMode !== 'tavolo'}
+              value={draftTable}
+              onChange={(e) => setDraftTable(e.target.value)}
+              placeholder="Es. 4"
+              className="w-full h-8 px-2 rounded-lg border border-stone-300 bg-white disabled:bg-stone-100 text-xs font-mono-num text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
+            />
+          </div>
+          <div className="col-span-4">
+            <label
+              htmlFor="comanda-time-input"
+              className="block text-[10px] font-bold uppercase tracking-wider text-stone-500 mb-1"
+            >
+              Orario Ritiro
+            </label>
+            <input
+              id="comanda-time-input"
+              type="text"
+              value={draftPickupTime}
+              onChange={(e) => setDraftPickupTime(e.target.value)}
+              placeholder="SUBITO o 20:30"
+              className="w-full h-8 px-2 rounded-lg border border-stone-300 bg-white text-xs font-mono-num text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
+            />
+          </div>
+        </div>
+
         {/* Printable slip */}
         <div className="overflow-y-auto p-4 sm:p-6 bg-stone-100/70 pos-scroll">
           <div
@@ -340,8 +468,21 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
                 COMANDA LABORATORIO
               </h3>
               <p className="text-xs text-stone-600 mt-1">
-                Ordine #{String(nextProgressiveNumber).padStart(3, '0')} · {nowStr}
+                Ordine #{resolvedOrderNumber} · {nowStr}
               </p>
+              <div className="mt-2 pt-2 border-t border-dashed border-stone-200 space-y-0.5">
+                <p className="text-sm font-extrabold text-stone-900">
+                  SERVIZIO: {resolvedServiceLabel}
+                </p>
+                <p className="text-sm font-extrabold text-orange-800">
+                  RITIRO: {resolvedPickupLabel}
+                </p>
+                {customerName && (
+                  <p className="text-xs font-semibold text-stone-700">
+                    Cliente: {customerName}
+                  </p>
+                )}
+              </div>
             </div>
 
             <div className="space-y-3">
@@ -373,6 +514,15 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
             <div className="border-t border-dashed border-stone-300 mt-4 pt-3 flex items-center justify-between text-xs text-stone-600">
               <span>Totale righe preparazione</span>
               <span className="font-bold text-stone-900">{items.length}</span>
+            </div>
+
+            <div className="mt-4 pt-3 border-t border-dashed border-stone-300 flex justify-center">
+              <OrderBarcode
+                orderNumber={resolvedOrderNumber}
+                total={totalAmount}
+                subtotal={subtotalAmount}
+                compact
+              />
             </div>
           </div>
         </div>

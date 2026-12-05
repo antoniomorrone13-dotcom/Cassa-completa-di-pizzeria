@@ -885,6 +885,112 @@ export async function clearClosedCashSessionsInSupabase(): Promise<void> {
   }
 }
 
+export async function clearAllCashMovementsAndClosedSessionsInSupabase(): Promise<void> {
+  const supabase = requireSupabaseClient();
+
+  const { error: detError } = await supabase
+    .from('dettagli_vendita')
+    .delete()
+    .not('id', 'is', null);
+
+  if (detError) {
+    throw new Error(
+      formatSupabaseError(
+        detError,
+        'Impossibile cancellare i dettagli vendita su Supabase.'
+      )
+    );
+  }
+
+  const { error: movError } = await supabase
+    .from('movimenti_cassa')
+    .delete()
+    .not('id', 'is', null);
+
+  if (movError) {
+    throw new Error(
+      formatSupabaseError(
+        movError,
+        'Impossibile cancellare i movimenti cassa su Supabase.'
+      )
+    );
+  }
+
+  const { error: sessError } = await supabase
+    .from('sessioni_cassa')
+    .delete()
+    .eq('stato', 'chiusa');
+
+  if (sessError) {
+    throw new Error(
+      formatSupabaseError(
+        sessError,
+        'Impossibile cancellare le sessioni chiuse su Supabase.'
+      )
+    );
+  }
+
+  try {
+    localStorage.removeItem(RECEIPT_META_KEY);
+    localStorage.removeItem(KG_REMAINDER_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function purgeAllTestRecordsInSupabase(): Promise<void> {
+  const supabase = requireSupabaseClient();
+
+  const { error: detError } = await supabase
+    .from('dettagli_vendita')
+    .delete()
+    .not('id', 'is', null);
+
+  if (detError) {
+    throw new Error(
+      formatSupabaseError(
+        detError,
+        'Impossibile eliminare i dettagli vendita di prova su Supabase.'
+      )
+    );
+  }
+
+  const { error: movError } = await supabase
+    .from('movimenti_cassa')
+    .delete()
+    .not('id', 'is', null);
+
+  if (movError) {
+    throw new Error(
+      formatSupabaseError(
+        movError,
+        'Impossibile eliminare gli scontrini e movimenti di prova su Supabase.'
+      )
+    );
+  }
+
+  const { error: sessError } = await supabase
+    .from('sessioni_cassa')
+    .delete()
+    .not('id', 'is', null);
+
+  if (sessError) {
+    throw new Error(
+      formatSupabaseError(
+        sessError,
+        'Impossibile eliminare le chiusure di cassa di prova su Supabase.'
+      )
+    );
+  }
+
+  try {
+    localStorage.removeItem(RECEIPT_META_KEY);
+    localStorage.removeItem(KG_REMAINDER_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function buildCompactReceiptMeta(
   receipt: Receipt,
   includeDetails: boolean = true

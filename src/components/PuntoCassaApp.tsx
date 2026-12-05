@@ -37,10 +37,10 @@ import { CashPaymentModal } from './CashPaymentModal';
 import { ComandaModal } from './ComandaModal';
 import { CustomPriceKeypadModal } from './CustomPriceKeypadModal';
 import { DiscountModal } from './DiscountModal';
-import { ImpostazioniCassaModal } from './EpsonFiscalSettingsPanel';
 import { FatturaArchivioView } from './FatturaArchivioView';
 import { FatturaModal } from './FatturaModal';
 import { HistoryClosureView } from './HistoryClosureView';
+import { OrderBarcode, getOrderBarcodeValue } from './OrderBarcode';
 import { InlinePriceKeypad } from './InlinePriceKeypad';
 import { MultiplyProductModal } from './MultiplyProductModal';
 import { NoteModal } from './NoteModal';
@@ -101,10 +101,11 @@ import {
   executeAndRegisterZClosure,
 } from '../services/zClosureRegisterService';
 import {
-  clearClosedCashSessionsInSupabase,
+  clearAllCashMovementsAndClosedSessionsInSupabase,
   closeCashSessionInSupabase,
   completeSaleInSupabase,
   convertOrderReceiptToLoadedComanda,
+  purgeAllTestRecordsInSupabase,
   createProductInSupabase,
   deleteProductInSupabase,
   fetchCashSessionsFromSupabase,
@@ -226,8 +227,6 @@ export function PuntoCassaApp({
   const [isOpeningModalRequested, setIsOpeningModalRequested] =
     useState<boolean>(false);
   const [isMovementModalOpen, setIsMovementModalOpen] =
-    useState<boolean>(false);
-  const [isImpostazioniCassaOpen, setIsImpostazioniCassaOpen] =
     useState<boolean>(false);
   const [isVoidModalOpen, setIsVoidModalOpen] = useState<boolean>(false);
   const [unsentZSlipPayload, setUnsentZSlipPayload] =
@@ -462,7 +461,14 @@ export function PuntoCassaApp({
       string,
       Pick<
         LoadedComanda,
-        'orderId' | 'orderNumber' | 'tableNumber' | 'deliveryMode' | 'customerName'
+        | 'orderId'
+        | 'orderNumber'
+        | 'tableNumber'
+        | 'deliveryMode'
+        | 'pickupDate'
+        | 'pickupTime'
+        | 'customerName'
+        | 'total'
       >
     >
   >({});
@@ -507,7 +513,10 @@ export function PuntoCassaApp({
           orderNumber: comanda.orderNumber,
           tableNumber: comanda.tableNumber,
           deliveryMode: comanda.deliveryMode,
+          pickupDate: comanda.pickupDate,
+          pickupTime: comanda.pickupTime,
           customerName: comanda.customerName,
+          total: comanda.total,
         },
       }));
       setActiveTab('cassa');
@@ -581,6 +590,28 @@ export function PuntoCassaApp({
         setDataLoading(true);
       }
       try {
+        let alreadyPurgedTest = false;
+        try {
+          alreadyPurgedTest =
+            localStorage.getItem('morrone_purge_db_test_v3') === '1';
+        } catch {
+          alreadyPurgedTest = false;
+        }
+        if (!alreadyPurgedTest) {
+          await purgeAllTestRecordsInSupabase();
+          try {
+            localStorage.removeItem(STORAGE_KEYS.cart);
+            localStorage.removeItem(STORAGE_KEYS.discount);
+            localStorage.removeItem('morrone_pending_comanda_cassa_v1');
+            localStorage.setItem('morrone_purge_db_test_v3', '1');
+          } catch {
+            // ignore storage errors
+          }
+          setCart([]);
+          setDiscount(null);
+          setLoadedComandeMeta({});
+        }
+
         const [initialProducts, sessionsState] = await Promise.all([
           fetchProductsFromSupabase(),
           fetchCashSessionsFromSupabase(),
@@ -762,7 +793,6 @@ export function PuntoCassaApp({
       isOverdueClosureNeeded ||
       shouldForceOpenModal ||
       isMovementModalOpen ||
-      isImpostazioniCassaOpen ||
       isVoidModalOpen ||
       Boolean(unsentZSlipPayload)
   );
@@ -863,6 +893,36 @@ export function PuntoCassaApp({
         storeSettings.ventilationPurchases
       ),
     [cart, discount, storeSettings.vatMode, storeSettings.ventilationPurchases]
+  );
+
+  const activeLoadedComande = useMemo(() => {
+    const entries = Object.values(loadedComandeMeta) as Array<
+      Pick<
+        LoadedComanda,
+        | 'orderId'
+        | 'orderNumber'
+        | 'tableNumber'
+        | 'deliveryMode'
+        | 'pickupDate'
+        | 'pickupTime'
+        | 'customerName'
+        | 'total'
+      >
+    >;
+    return entries.filter((meta) =>
+      cart.some((item) => item.lineId.startsWith(`cmd-${meta.orderId}-`))
+    );
+  }, [loadedComandeMeta, cart]);
+
+  const primaryComandaMeta = activeLoadedComande[0];
+  const resolvedComandaOrderNumber =
+    primaryComandaMeta?.orderNumber ||
+    String(nextProgressiveNumber).padStart(3, '0');
+  const resolvedComandaTotal = primaryComandaMeta?.total ?? totals.totalGross;
+  const resolvedComandaBarcode = getOrderBarcodeValue(
+    resolvedComandaOrderNumber,
+    resolvedComandaTotal,
+    totals.subtotalGross
   );
 
   const addPieceLineToCart = (
@@ -1170,6 +1230,15 @@ export function PuntoCassaApp({
       items: cart,
       progressiveNumber: nextProgressiveNumber,
       storeSettings,
+      orderNumber: resolvedComandaOrderNumber,
+      deliveryMode: primaryComandaMeta?.deliveryMode,
+      tableNumber: primaryComandaMeta?.tableNumber,
+      pickupDate: primaryComandaMeta?.pickupDate,
+      pickupTime: primaryComandaMeta?.pickupTime,
+      customerName: primaryComandaMeta?.customerName,
+      totalAmount: resolvedComandaTotal,
+      subtotalAmount: totals.subtotalGross,
+      barcodeValue: resolvedComandaBarcode,
     });
     setComandaPrinting(false);
 
@@ -1282,18 +1351,20 @@ export function PuntoCassaApp({
     }
   };
 
-  const handleClearClosedSessions = async () => {
+  const handleClearCashMovements = async () => {
     setSessionActionPending(true);
     setSupabaseError(null);
     try {
-      await clearClosedCashSessionsInSupabase();
+      await clearAllCashMovementsAndClosedSessionsInSupabase();
+      setSupabaseMovements([]);
+      setReceipts([]);
       setClosedSessions([]);
       await refreshSupabaseData(true);
     } catch (error) {
       setSupabaseError(
         formatSupabaseError(
           error,
-          'Impossibile cancellare lo storico chiusure su Supabase.'
+          'Impossibile cancellare i movimenti cassa su Supabase.'
         )
       );
       throw error;
@@ -1916,7 +1987,10 @@ export function PuntoCassaApp({
             orderNumber: comanda.orderNumber,
             tableNumber: comanda.tableNumber,
             deliveryMode: comanda.deliveryMode,
+            pickupDate: comanda.pickupDate,
+            pickupTime: comanda.pickupTime,
             customerName: comanda.customerName,
+            total: comanda.total,
           },
         }));
 
@@ -1958,17 +2032,6 @@ export function PuntoCassaApp({
     [activeCashSession, products]
   );
 
-  const activeLoadedComande = useMemo(() => {
-    const entries = Object.values(loadedComandeMeta) as Array<
-      Pick<
-        LoadedComanda,
-        'orderId' | 'orderNumber' | 'tableNumber' | 'deliveryMode' | 'customerName'
-      >
-    >;
-    return entries.filter((meta) =>
-      cart.some((item) => item.lineId.startsWith(`cmd-${meta.orderId}-`))
-    );
-  }, [loadedComandeMeta, cart]);
 
   // Shared Receipt Column JSX
   const renderReceiptPanel = (isDrawer: boolean = false) => (
@@ -2885,6 +2948,7 @@ export function PuntoCassaApp({
       {activeTab === 'storico' && (
         <HistoryClosureView
           receipts={receipts}
+          movements={supabaseMovements}
           storeSettings={storeSettings}
           epsonSettings={epsonSettings}
           fattureCount={issuedFatture.length}
@@ -2896,7 +2960,8 @@ export function PuntoCassaApp({
           onOpenMovementModal={() => setIsMovementModalOpen(true)}
           onOpenFatture={() => setActiveTab('fatture')}
           onCloseCashSession={handleCloseCashSession}
-          onClearClosedSessions={handleClearClosedSessions}
+          onClearClosedSessions={handleClearCashMovements}
+          onClearCashMovements={handleClearCashMovements}
           onVoidReceipt={(id) => void handleVoidReceipt(id)}
           onInspectReceipt={(receipt) =>
             setActiveReceiptModal({ receipt, justCompleted: false })
@@ -2942,7 +3007,6 @@ export function PuntoCassaApp({
           onSeedDefaults={handleSeedDefaultProducts}
           onSyncPizzeriaFromListino={handleSyncPizzeriaFolder}
           onUpdateStoreSettings={setStoreSettings}
-          onOpenImpostazioniCassa={() => setIsImpostazioniCassaOpen(true)}
           onImportBackup={(data) => {
             if (data.storeSettings) {
               setStoreSettings({
@@ -3038,6 +3102,14 @@ export function PuntoCassaApp({
         nextProgressiveNumber={nextProgressiveNumber}
         storeSettings={storeSettings}
         comandaPrinter={activeConnections.comandaPrinter}
+        orderNumber={resolvedComandaOrderNumber}
+        deliveryMode={primaryComandaMeta?.deliveryMode}
+        tableNumber={primaryComandaMeta?.tableNumber}
+        pickupDate={primaryComandaMeta?.pickupDate}
+        pickupTime={primaryComandaMeta?.pickupTime}
+        customerName={primaryComandaMeta?.customerName}
+        totalAmount={resolvedComandaTotal}
+        subtotalAmount={totals.subtotalGross}
         initialFeedback={comandaModalInitialFeedback}
         onClose={() => {
           setIsComandaOpen(false);
@@ -3108,21 +3180,7 @@ export function PuntoCassaApp({
           setMobileCartOpen(false);
           setActiveTab('impostazioni');
         }}
-        onOpenImpostazioniCassa={() => {
-          setPendingDispatchJob(null);
-          setMobileCartOpen(false);
-          setIsImpostazioniCassaOpen(true);
-        }}
         onEpsonRealPrintSuccess={(msg) => setEpsonSuccessToast(msg)}
-      />
-
-      <ImpostazioniCassaModal
-        isOpen={isImpostazioniCassaOpen}
-        settings={epsonSettings}
-        storeSettings={storeSettings}
-        closureSummary={todayClosureSummary}
-        onChangeSettings={setEpsonSettings}
-        onClose={() => setIsImpostazioniCassaOpen(false)}
       />
 
       <CashOpeningModal
@@ -3212,15 +3270,38 @@ export function PuntoCassaApp({
                 })}
               </p>
               {activeLoadedComande.length > 0 && (
-                <p className="text-[11px] font-bold mt-1">
-                  {activeLoadedComande
-                    .map((cmd) =>
-                      cmd.tableNumber !== undefined
-                        ? `Comanda #${cmd.orderNumber} · Tavolo ${cmd.tableNumber}`
-                        : `Comanda #${cmd.orderNumber}`
-                    )
-                    .join(' | ')}
-                </p>
+                <div className="text-[11px] font-bold mt-1 space-y-0.5">
+                  <p>
+                    {activeLoadedComande
+                      .map((cmd) => {
+                        const parts = [`Comanda #${cmd.orderNumber}`];
+                        if (cmd.tableNumber !== undefined) {
+                          parts.push(`Tavolo n. ${cmd.tableNumber}`);
+                        } else if (cmd.deliveryMode) {
+                          parts.push(
+                            cmd.deliveryMode === 'tavolo' ? 'Tavolo' : 'Asporto'
+                          );
+                        }
+                        if (cmd.pickupTime) {
+                          parts.push(
+                            cmd.pickupTime.toUpperCase() === 'SUBITO'
+                              ? 'Ritiro SUBITO'
+                              : `Ritiro ore ${cmd.pickupTime}`
+                          );
+                        }
+                        return parts.join(' · ');
+                      })
+                      .join(' | ')}
+                  </p>
+                  <div className="flex justify-center pt-1">
+                    <OrderBarcode
+                      orderNumber={resolvedComandaOrderNumber}
+                      total={resolvedComandaTotal}
+                      subtotal={totals.subtotalGross}
+                      compact
+                    />
+                  </div>
+                </div>
               )}
             </div>
 

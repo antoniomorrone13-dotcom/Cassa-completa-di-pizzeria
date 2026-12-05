@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express, { type Response } from 'express';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -114,6 +115,72 @@ function validateLanPrinterTarget(
     throw new CashSessionError('Porta TCP stampante non valida (es. 9100).', 400);
   }
   return { host, port: parsedPort };
+}
+
+function parseCustomRtTarget(rawIp: unknown): { host: string; port: number } {
+  const cleaned = typeof rawIp === 'string'
+    ? rawIp.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '')
+    : '';
+  const colonIdx = cleaned.lastIndexOf(':');
+  const host = colonIdx > 0 ? cleaned.slice(0, colonIdx).trim() : cleaned;
+  const port = colonIdx > 0 ? Number(cleaned.slice(colonIdx + 1)) : 80;
+  if (!isAllowedLanPrinterHost(host)) {
+    throw new CashSessionError(
+      'Indirizzo IP Custom Q3X-F RT non valido. Inserisci un IP locale LAN (es. 192.168.1.103).',
+      400
+    );
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new CashSessionError('Porta HTTP stampante RT non valida.', 400);
+  }
+  return { host, port };
+}
+
+function postXmlOverHttp(
+  host: string,
+  port: number,
+  pathName: string,
+  xmlPayload: string,
+  timeoutMs: number = 9000
+): Promise<{ statusCode: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const payloadBuffer = Buffer.from(xmlPayload, 'utf-8');
+    const req = http.request(
+      {
+        host,
+        port,
+        path: pathName,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'text/xml; charset=utf-8',
+          'Content-Length': payloadBuffer.length,
+          Connection: 'close',
+        },
+      },
+      (resp) => {
+        const chunks: Buffer[] = [];
+        resp.on('data', (chunk) =>
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+        );
+        resp.on('end', () => {
+          resolve({
+            statusCode: resp.statusCode || 200,
+            body: Buffer.concat(chunks).toString('utf-8'),
+          });
+        });
+      }
+    );
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(
+        new Error(
+          `Timeout connessione HTTP verso http://${host}:${port}${pathName} (${timeoutMs}ms).`
+        )
+      );
+    });
+    req.on('error', (err) => reject(err));
+    req.write(payloadBuffer);
+    req.end();
+  });
 }
 
 function testLanTcpPrinter(
@@ -598,6 +665,44 @@ ${menuSummary}`;
         error instanceof Error && error.message
           ? error.message
           : 'Errore invio comanda alla stampante Custom P3L.';
+      return res.status(502).json({ ok: false, error: message });
+    }
+  });
+
+  // --- Punto Cassa POS: Stampante Fiscale Custom Q3X-F RT (HTTP XML Proxy su LAN locale) ---
+  app.post('/api/stampanti/custom-rt', async (req, res) => {
+    try {
+      const { host, port } = parseCustomRtTarget(req.body?.ipAddress);
+      const xmlPayload =
+        typeof req.body?.xmlPayload === 'string' ? req.body.xmlPayload : '';
+      if (!xmlPayload.trim() || xmlPayload.length > 524288) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Payload XML per Custom Q3X-F RT mancante o troppo grande.',
+        });
+      }
+      const rtResponse = await postXmlOverHttp(
+        host,
+        port,
+        '/xml/printer.htm',
+        xmlPayload,
+        9000
+      );
+      return res.json({
+        ok: rtResponse.statusCode >= 200 && rtResponse.statusCode < 300,
+        statusCode: rtResponse.statusCode,
+        body: rtResponse.body,
+      });
+    } catch (error) {
+      if (error instanceof CashSessionError) {
+        return res
+          .status(error.statusCode)
+          .json({ ok: false, error: error.message });
+      }
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : 'Stampante fiscale Custom Q3X-F RT non raggiungibile su rete LAN.';
       return res.status(502).json({ ok: false, error: message });
     }
   });

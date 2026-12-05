@@ -47,6 +47,7 @@ import {
   loadStoredCartFormDraft,
   saveStoredCartFormDraft,
 } from '../utils/orderDraftStorage';
+import { OrderBarcode } from './OrderBarcode';
 
 interface CartPanelProps {
   items: CartItem[];
@@ -678,6 +679,15 @@ export function CartPanel({
           <div className="flex justify-between text-base font-semibold text-zinc-900 pt-2 border-t border-zinc-200">
             <span>Totale ordine</span>
             <span className="font-mono tabular-nums">{formatEuro(latestReceipt.total)}</span>
+          </div>
+
+          <div className="pt-2 flex justify-center">
+            <OrderBarcode
+              orderNumber={latestReceipt.orderNumber}
+              total={latestReceipt.total}
+              subtotal={latestReceipt.subtotal}
+              compact
+            />
           </div>
         </div>
 

@@ -1,3 +1,8 @@
+import JsBarcode from 'jsbarcode';
+import {
+  getOrderBarcodeDisplayText,
+  getOrderBarcodeValue,
+} from '../components/OrderBarcode';
 import {
   CartItem,
   ComandaPrinterConfig,
@@ -14,6 +19,63 @@ import {
   formatWeightOrQty,
   roundCurrency,
 } from '../utils/posCalculations';
+
+export interface ComandaPrintPayload {
+  items: CartItem[];
+  progressiveNumber: number;
+  storeSettings: StoreSettings;
+  orderNumber?: string;
+  deliveryMode?: string;
+  tableNumber?: number;
+  pickupDate?: string;
+  pickupTime?: string;
+  customerName?: string;
+  totalAmount?: number;
+  subtotalAmount?: number;
+  barcodeValue?: string;
+}
+
+function resolveComandaMeta(payload: ComandaPrintPayload) {
+  const orderLabel =
+    (payload.orderNumber || '').trim() ||
+    String(payload.progressiveNumber).padStart(3, '0');
+  const serviceLabel =
+    typeof payload.tableNumber === 'number' && payload.tableNumber > 0
+      ? `Tavolo n. ${payload.tableNumber}`
+      : payload.deliveryMode === 'tavolo'
+      ? 'Tavolo'
+      : payload.deliveryMode === 'asporto'
+      ? 'Asporto'
+      : payload.deliveryMode?.trim() || 'Banco / Asporto';
+
+  const cleanTime = (payload.pickupTime || '').trim();
+  const formattedTime = cleanTime
+    ? cleanTime.toUpperCase() === 'SUBITO'
+      ? 'SUBITO'
+      : `ore ${cleanTime}`
+    : '';
+  const pickupParts = [(payload.pickupDate || '').trim(), formattedTime].filter(Boolean);
+  const pickupLabel =
+    pickupParts.length > 0 ? pickupParts.join(' · ') : 'SUBITO (Banco)';
+
+  const barcodeValue =
+    (payload.barcodeValue || '').trim() ||
+    getOrderBarcodeValue(orderLabel, payload.totalAmount, payload.subtotalAmount);
+  const barcodeDisplay = getOrderBarcodeDisplayText(
+    orderLabel,
+    payload.totalAmount,
+    payload.subtotalAmount
+  );
+
+  return {
+    orderLabel,
+    serviceLabel,
+    pickupLabel,
+    customerName: (payload.customerName || '').trim(),
+    barcodeValue,
+    barcodeDisplay,
+  };
+}
 
 export type SerialDeviceRole = 'rt' | 'comandaPrinter' | 'posBancomat' | 'posCreditCard';
 
@@ -1029,9 +1091,7 @@ export async function testHardwareEndpoint(
 }
 
 function buildEpsonComandaXml(
-  items: CartItem[],
-  progressiveNumber: number,
-  storeSettings: StoreSettings,
+  payload: ComandaPrintPayload,
   printerName: string,
   autoCut: boolean
 ): string {
@@ -1042,26 +1102,35 @@ function buildEpsonComandaXml(
     hour: '2-digit',
     minute: '2-digit',
   });
+  const meta = resolveComandaMeta(payload);
   const lines: string[] = [];
 
   lines.push(`<text align="center"/>`);
-  lines.push(`<text>${escapeXml(storeSettings.storeName)}&#10;</text>`);
+  lines.push(`<text>${escapeXml(payload.storeSettings.storeName)}&#10;</text>`);
   lines.push(
     `<text em="true" dh="true" dw="true">COMANDA LABORATORIO&#10;</text>`
   );
   lines.push(
-    `<text em="false" dh="false" dw="false">Ordine #${String(progressiveNumber).padStart(
-      3,
-      '0'
-    )} - ${escapeXml(nowStr)}&#10;</text>`
+    `<text em="false" dh="false" dw="false">Ordine #${escapeXml(meta.orderLabel)} - ${escapeXml(nowStr)}&#10;</text>`
   );
-  if (printerName) {
-    lines.push(`<text>${escapeXml(printerName)}&#10;</text>`);
+  lines.push(
+    `<text em="true" dh="true" dw="false">SERVIZIO: ${escapeXml(meta.serviceLabel)}&#10;</text>`
+  );
+  lines.push(
+    `<text em="true" dh="true" dw="false">RITIRO: ${escapeXml(meta.pickupLabel)}&#10;</text>`
+  );
+  if (meta.customerName) {
+    lines.push(
+      `<text em="false" dh="false" dw="false">Cliente: ${escapeXml(meta.customerName)}&#10;</text>`
+    );
   }
-  lines.push(`<text>--------------------------------&#10;</text>`);
+  if (printerName) {
+    lines.push(`<text em="false" dh="false" dw="false">${escapeXml(printerName)}&#10;</text>`);
+  }
+  lines.push(`<text em="false" dh="false" dw="false">--------------------------------&#10;</text>`);
   lines.push(`<text align="left"/>`);
 
-  for (const item of items) {
+  for (const item of payload.items) {
     const qtyLabel = formatWeightOrQty(item.unit, item.quantityOrGrams);
     lines.push(
       `<text em="true" dh="true">${escapeXml(qtyLabel)}  ${escapeXml(
@@ -1080,7 +1149,14 @@ function buildEpsonComandaXml(
   }
 
   lines.push(`<text>--------------------------------&#10;</text>`);
-  lines.push(`<text>Totale righe: ${items.length}&#10;</text>`);
+  lines.push(`<text>Totale righe: ${payload.items.length}&#10;</text>`);
+  lines.push(`<text align="center"/>`);
+  lines.push(
+    `<barcode type="code128" hri="below" width="2" height="56">${escapeXml(
+      meta.barcodeValue
+    )}</barcode>`
+  );
+  lines.push(`<text>&#10;</text>`);
   lines.push(`<feed line="3"/>`);
   if (autoCut) {
     lines.push(`<cut type="feed"/>`);
@@ -1169,9 +1245,7 @@ function bytesToBase64(bytes: Uint8Array): string {
 }
 
 function buildEscPosComandaBytes(
-  items: CartItem[],
-  progressiveNumber: number,
-  storeSettings: StoreSettings,
+  payload: ComandaPrintPayload,
   printerName: string,
   autoCut: boolean,
   isCustomP3l: boolean = false
@@ -1191,6 +1265,7 @@ function buildEscPosComandaBytes(
     hour: '2-digit',
     minute: '2-digit',
   });
+  const meta = resolveComandaMeta(payload);
   const separator = isCustomP3l
     ? '------------------------------------------\n'
     : '--------------------------------\n';
@@ -1201,12 +1276,19 @@ function buildEscPosComandaBytes(
 
   // Center header
   pushBytes(0x1b, 0x61, 0x01);
-  pushText(`${storeSettings.storeName}\n`);
+  pushText(`${payload.storeSettings.storeName}\n`);
   // Bold + Double height (GS ! 0x01)
   pushBytes(0x1b, 0x45, 0x01, 0x1d, 0x21, 0x01);
   pushText('COMANDA LABORATORIO\n');
   pushBytes(0x1d, 0x21, 0x00, 0x1b, 0x45, 0x00);
-  pushText(`Ordine #${String(progressiveNumber).padStart(3, '0')} - ${nowStr}\n`);
+  pushText(`Ordine #${meta.orderLabel} - ${nowStr}\n`);
+  pushBytes(0x1b, 0x45, 0x01, 0x1d, 0x21, 0x01);
+  pushText(`SERVIZIO: ${meta.serviceLabel}\n`);
+  pushText(`RITIRO: ${meta.pickupLabel}\n`);
+  pushBytes(0x1d, 0x21, 0x00, 0x1b, 0x45, 0x00);
+  if (meta.customerName) {
+    pushText(`Cliente: ${meta.customerName}\n`);
+  }
   if (printerName) {
     pushText(`${printerName}\n`);
   }
@@ -1214,7 +1296,7 @@ function buildEscPosComandaBytes(
 
   // Left align items
   pushBytes(0x1b, 0x61, 0x00);
-  for (const item of items) {
+  for (const item of payload.items) {
     const qtyLabel = formatWeightOrQty(item.unit, item.quantityOrGrams);
     // Double height + bold for kitchen/lab readability
     pushBytes(0x1b, 0x45, 0x01, 0x1d, 0x21, 0x01);
@@ -1230,8 +1312,21 @@ function buildEscPosComandaBytes(
 
   pushText(separator);
   pushBytes(0x1b, 0x45, 0x01);
-  pushText(`Totale righe: ${items.length}\n\n\n\n`);
+  pushText(`Totale righe: ${payload.items.length}\n\n`);
   pushBytes(0x1b, 0x45, 0x00);
+
+  // Centered Code128 Barcode (Subset B)
+  const cleanBarcode = meta.barcodeValue.replace(/[^\x20-\x7e]/g, '');
+  if (cleanBarcode.length > 0 && cleanBarcode.length <= 250) {
+    const barcodeBytes = Array.from(cleanBarcode).map((ch) => ch.charCodeAt(0));
+    pushBytes(0x1b, 0x61, 0x01); // Center align
+    pushBytes(0x1d, 0x48, 0x02); // HRI below barcode
+    pushBytes(0x1d, 0x68, 0x38); // Height 56 dots
+    pushBytes(0x1d, 0x77, 0x02); // Width 2
+    pushBytes(0x1d, 0x6b, 0x49, barcodeBytes.length + 2, 0x7b, 0x42, ...barcodeBytes);
+    pushText('\n');
+  }
+  pushText('\n\n');
 
   if (autoCut) {
     // GS V 66 0 (partial cut standard on Custom P3L)
@@ -1243,15 +1338,12 @@ function buildEscPosComandaBytes(
 
 function buildCustomP3lJsonBody(
   config: ComandaPrinterConfig,
-  payload: {
-    items: CartItem[];
-    progressiveNumber: number;
-    storeSettings: StoreSettings;
-  },
+  payload: ComandaPrintPayload,
   escPosBase64: string,
   ipAddress: string,
   port: number
 ): string {
+  const meta = resolveComandaMeta(payload);
   return JSON.stringify({
     type: 'COMANDA_LABORATORIO',
     protocol: 'custom-p3l-lan',
@@ -1259,6 +1351,15 @@ function buildCustomP3lJsonBody(
     port,
     printerName: config.printerName || 'Custom P3L Laboratorio',
     progressiveNumber: payload.progressiveNumber,
+    orderNumber: meta.orderLabel,
+    serviceLabel: meta.serviceLabel,
+    tableNumber: payload.tableNumber,
+    deliveryMode: payload.deliveryMode,
+    pickupDate: payload.pickupDate,
+    pickupTime: payload.pickupTime,
+    pickupLabel: meta.pickupLabel,
+    customerName: meta.customerName || undefined,
+    barcodeValue: meta.barcodeValue,
     timestamp: new Date().toISOString(),
     storeName: payload.storeSettings.storeName,
     autoCut: config.autoCut,
@@ -1441,11 +1542,13 @@ export async function testCustomP3lLanConnection(
 
 export function buildLocalP3lBridgeScript(
   defaultIp: string = '192.168.16.95',
-  defaultPort: number = 9100
+  defaultPort: number = 9100,
+  defaultRtIp: string = '192.168.1.103'
 ): string {
   const safeIp = defaultIp.trim() || '192.168.16.95';
   const safePort = Number.isInteger(defaultPort) && defaultPort > 0 ? defaultPort : 9100;
-  return `// Bridge Locale TCP -> Custom P3L (${safeIp}:${safePort})
+  const safeRtIp = defaultRtIp.trim() || '192.168.1.103';
+  return `// Bridge Locale POS -> Custom P3L (TCP ${safeIp}:${safePort}) + Custom Q3X-F RT (http://${safeRtIp}/xml/printer.htm)
 // Avvio su PC in negozio: node custom-p3l-bridge.mjs
 import http from 'node:http';
 import net from 'node:net';
@@ -1453,6 +1556,7 @@ import net from 'node:net';
 const LISTEN_PORT = 8081;
 const DEFAULT_IP = ${JSON.stringify(safeIp)};
 const DEFAULT_PORT = ${safePort};
+const DEFAULT_RT_IP = ${JSON.stringify(safeRtIp)};
 
 function sendTcp(host, port, buffer) {
   return new Promise((resolve, reject) => {
@@ -1499,6 +1603,51 @@ function sendTcp(host, port, buffer) {
   });
 }
 
+function postRtXml(rawTargetIp, xmlPayload) {
+  return new Promise((resolve, reject) => {
+    const cleaned = String(rawTargetIp || DEFAULT_RT_IP)
+      .trim()
+      .replace(/^https?:\\/\\//i, '')
+      .replace(/\\/.*$/, '');
+    const colonIdx = cleaned.lastIndexOf(':');
+    const host = colonIdx > 0 ? cleaned.slice(0, colonIdx).trim() : cleaned;
+    const port = colonIdx > 0 ? Number(cleaned.slice(colonIdx + 1)) || 80 : 80;
+    const payloadBuffer = Buffer.from(String(xmlPayload || ''), 'utf-8');
+
+    const req = http.request(
+      {
+        host,
+        port,
+        path: '/xml/printer.htm',
+        method: 'POST',
+        headers: {
+          'Content-Type': 'text/xml; charset=utf-8',
+          'Content-Length': payloadBuffer.length,
+          Connection: 'close',
+        },
+      },
+      (resp) => {
+        const chunks = [];
+        resp.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+        resp.on('end', () => {
+          resolve({
+            statusCode: resp.statusCode || 200,
+            body: Buffer.concat(chunks).toString('utf-8'),
+            host,
+            port,
+          });
+        });
+      }
+    );
+    req.setTimeout(9000, () => {
+      req.destroy(new Error('Timeout connessione RT verso http://' + host + ':' + port + '/xml/printer.htm'));
+    });
+    req.on('error', (err) => reject(err));
+    req.write(payloadBuffer);
+    req.end();
+  });
+}
+
 const server = http.createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS, GET');
@@ -1513,7 +1662,13 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, target: DEFAULT_IP + ':' + DEFAULT_PORT }));
+    res.end(
+      JSON.stringify({
+        ok: true,
+        target: DEFAULT_IP + ':' + DEFAULT_PORT,
+        rtTarget: 'http://' + DEFAULT_RT_IP + '/xml/printer.htm',
+      })
+    );
     return;
   }
 
@@ -1526,8 +1681,30 @@ const server = http.createServer(async (req, res) => {
   let body = '';
   for await (const chunk of req) body += chunk;
 
+  const urlPath = (req.url || '/').split('?')[0];
+
   try {
     const data = JSON.parse(body || '{}');
+
+    if (urlPath === '/custom-rt') {
+      const xmlPayload = String(data.xmlPayload || '');
+      if (!xmlPayload.trim()) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'xmlPayload mancante' }));
+        return;
+      }
+      const rtRes = await postRtXml(data.ipAddress || DEFAULT_RT_IP, xmlPayload);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok: rtRes.statusCode >= 200 && rtRes.statusCode < 300,
+          statusCode: rtRes.statusCode,
+          body: rtRes.body,
+        })
+      );
+      return;
+    }
+
     const host = String(data.ipAddress || DEFAULT_IP).trim();
     const port = Number(data.port || DEFAULT_PORT);
 
@@ -1550,28 +1727,24 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify({ ok: true, host, port, bytesSent }));
   } catch (err) {
     res.writeHead(502, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: false, error: err?.message || 'Errore stampa P3L' }));
+    res.end(JSON.stringify({ ok: false, error: err?.message || 'Errore bridge POS' }));
   }
 });
 
 server.listen(LISTEN_PORT, '0.0.0.0', () => {
-  console.log('Bridge Custom P3L attivo su http://127.0.0.1:' + LISTEN_PORT + '/comanda -> ' + DEFAULT_IP + ':' + DEFAULT_PORT);
+  console.log('Bridge Locale POS attivo su http://127.0.0.1:' + LISTEN_PORT);
+  console.log(' - Comande P3L (/comanda) -> ' + DEFAULT_IP + ':' + DEFAULT_PORT);
+  console.log(' - Custom Q3X-F RT (/custom-rt) -> http://' + DEFAULT_RT_IP + '/xml/printer.htm');
 });
 `;
 }
 
 export function buildComandaEscPosPayload(
   config: ComandaPrinterConfig,
-  payload: {
-    items: CartItem[];
-    progressiveNumber: number;
-    storeSettings: StoreSettings;
-  }
+  payload: ComandaPrintPayload
 ): { bytes: Uint8Array; base64: string } {
   const bytes = buildEscPosComandaBytes(
-    payload.items,
-    payload.progressiveNumber,
-    payload.storeSettings,
+    payload,
     config.printerName || 'Custom P3L Laboratorio',
     config.autoCut,
     true
@@ -1714,11 +1887,7 @@ async function sendViaRawBtWebSocket(
 
 export async function sendComandaToPrinter(
   config: ComandaPrinterConfig,
-  payload: {
-    items: CartItem[];
-    progressiveNumber: number;
-    storeSettings: StoreSettings;
-  }
+  payload: ComandaPrintPayload
 ): Promise<DispatchResult> {
   if (!config.enabled) {
     return {
@@ -1896,9 +2065,7 @@ export async function sendComandaToPrinter(
   if (config.protocol === 'web-serial') {
     try {
       const bytes = buildEscPosComandaBytes(
-        payload.items,
-        payload.progressiveNumber,
-        payload.storeSettings,
+        payload,
         config.printerName,
         config.autoCut,
         false
@@ -1936,6 +2103,7 @@ export async function sendComandaToPrinter(
 
   try {
     const isEpson = config.protocol === 'epson-epos-xml';
+    const meta = resolveComandaMeta(payload);
     const response = await fetch(url.toString(), {
       method: 'POST',
       headers: {
@@ -1943,9 +2111,7 @@ export async function sendComandaToPrinter(
       },
       body: isEpson
         ? buildEpsonComandaXml(
-            payload.items,
-            payload.progressiveNumber,
-            payload.storeSettings,
+            payload,
             config.printerName,
             config.autoCut
           )
@@ -1953,6 +2119,15 @@ export async function sendComandaToPrinter(
             type: 'COMANDA_LABORATORIO',
             printerName: config.printerName || 'Stampante Comande',
             progressiveNumber: payload.progressiveNumber,
+            orderNumber: meta.orderLabel,
+            serviceLabel: meta.serviceLabel,
+            tableNumber: payload.tableNumber,
+            deliveryMode: payload.deliveryMode,
+            pickupDate: payload.pickupDate,
+            pickupTime: payload.pickupTime,
+            pickupLabel: meta.pickupLabel,
+            customerName: meta.customerName || undefined,
+            barcodeValue: meta.barcodeValue,
             timestamp: new Date().toISOString(),
             storeName: payload.storeSettings.storeName,
             autoCut: config.autoCut,
@@ -2023,11 +2198,9 @@ function wrapCanvasText(
   return lines;
 }
 
-export async function renderComandaThermalPng(payload: {
-  items: CartItem[];
-  progressiveNumber: number;
-  storeSettings: StoreSettings;
-}): Promise<{ blob: Blob; dataUrl: string; fileName: string }> {
+export async function renderComandaThermalPng(
+  payload: ComandaPrintPayload
+): Promise<{ blob: Blob; dataUrl: string; fileName: string }> {
   const width = 576;
   const padX = 28;
   const contentWidth = width - padX * 2;
@@ -2038,8 +2211,8 @@ export async function renderComandaThermalPng(payload: {
     hour: '2-digit',
     minute: '2-digit',
   });
-  const orderLabel = String(payload.progressiveNumber).padStart(3, '0');
-  const fileName = `comanda-${orderLabel}.png`;
+  const meta = resolveComandaMeta(payload);
+  const fileName = `comanda-${meta.orderLabel}.png`;
 
   const measureCanvas = document.createElement('canvas');
   measureCanvas.width = width;
@@ -2049,8 +2222,30 @@ export async function renderComandaThermalPng(payload: {
     throw new Error('Canvas 2D non disponibile.');
   }
 
+  // Generate Code128 barcode canvas upfront so we know its exact height
+  let barcodeCanvas: HTMLCanvasElement | null = null;
+  try {
+    const tmpCanvas = document.createElement('canvas');
+    JsBarcode(tmpCanvas, meta.barcodeValue, {
+      format: 'CODE128',
+      width: 2,
+      height: 64,
+      displayValue: true,
+      text: meta.barcodeDisplay,
+      font: 'monospace',
+      fontSize: 16,
+      textMargin: 4,
+      margin: 8,
+      background: '#ffffff',
+      lineColor: '#000000',
+    });
+    barcodeCanvas = tmpCanvas;
+  } catch {
+    barcodeCanvas = null;
+  }
+
   interface DrawOp {
-    kind: 'text' | 'dash' | 'note';
+    kind: 'text' | 'dash' | 'note' | 'barcode';
     text?: string;
     rightText?: string;
     font?: string;
@@ -2084,13 +2279,46 @@ export async function renderComandaThermalPng(payload: {
   const metaFont = '500 20px monospace';
   ops.push({
     kind: 'text',
-    text: `Ordine #${orderLabel} · ${nowStr}`,
+    text: `Ordine #${meta.orderLabel} · ${nowStr}`,
     font: metaFont,
     align: 'center',
     y,
     lineHeight: 28,
   });
-  y += 34;
+  y += 32;
+
+  const highlightFont = '800 24px sans-serif';
+  ops.push({
+    kind: 'text',
+    text: `SERVIZIO: ${meta.serviceLabel}`,
+    font: highlightFont,
+    align: 'center',
+    y,
+    lineHeight: 30,
+  });
+  y += 30;
+
+  ops.push({
+    kind: 'text',
+    text: `RITIRO: ${meta.pickupLabel}`,
+    font: highlightFont,
+    align: 'center',
+    y,
+    lineHeight: 30,
+  });
+  y += 32;
+
+  if (meta.customerName) {
+    ops.push({
+      kind: 'text',
+      text: `Cliente: ${meta.customerName}`,
+      font: '600 20px sans-serif',
+      align: 'center',
+      y,
+      lineHeight: 26,
+    });
+    y += 28;
+  }
 
   ops.push({ kind: 'dash', y, lineHeight: 22 });
   y += 26;
@@ -2160,7 +2388,23 @@ export async function renderComandaThermalPng(payload: {
     y,
     lineHeight: 30,
   });
-  y += 56;
+  y += 38;
+
+  if (barcodeCanvas) {
+    const bcH = barcodeCanvas.height;
+    ops.push({ kind: 'barcode', y, lineHeight: bcH });
+    y += bcH + 28;
+  } else {
+    ops.push({
+      kind: 'text',
+      text: meta.barcodeDisplay,
+      font: '700 20px monospace',
+      align: 'center',
+      y,
+      lineHeight: 28,
+    });
+    y += 42;
+  }
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -2186,6 +2430,15 @@ export async function renderComandaThermalPng(payload: {
       ctx.lineTo(width - padX, op.y + 8);
       ctx.stroke();
       ctx.restore();
+      continue;
+    }
+
+    if (op.kind === 'barcode' && barcodeCanvas) {
+      const targetWidth = Math.min(contentWidth, barcodeCanvas.width);
+      const scale = targetWidth / barcodeCanvas.width;
+      const targetHeight = Math.round(barcodeCanvas.height * scale);
+      const drawX = Math.round((width - targetWidth) / 2);
+      ctx.drawImage(barcodeCanvas, drawX, op.y, targetWidth, targetHeight);
       continue;
     }
 

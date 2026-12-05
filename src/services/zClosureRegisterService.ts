@@ -25,7 +25,7 @@ import {
 } from './epsonFiscalService';
 
 export const Z_CLOSURE_REGISTER_STORAGE_KEY = 'morrone_registro_chiusure_z_v1';
-export const Z_REGISTER_RESET_KEY = 'morrone_z_register_cleared_v2';
+export const Z_REGISTER_RESET_KEY = 'morrone_z_register_cleared_v3';
 export const Z_REGISTER_UPDATED_EVENT = 'morrone-z-register-updated';
 export const UNSENT_Z_SLIP_EVENT = 'morrone-unsent-z-slip';
 
@@ -199,7 +199,8 @@ export function buildUnsentZClosuresSlipLines(
       hour: '2-digit',
       minute: '2-digit',
     });
-    return `Z#${String(r.zNumber).padStart(3, '0')} ${dayStr} ${timeStr}`;
+    const eur = (r.totalGross ?? 0).toFixed(2).replace('.', ',');
+    return `Z#${String(r.zNumber).padStart(3, '0')} ${dayStr} ${timeStr} EUR ${eur}`;
   });
 
   return [
@@ -373,8 +374,10 @@ export async function executeAndRegisterZClosure(params: {
     ? 0
     : getUnsentZClosures().length + 1;
 
-  const includeMonetaryTotals =
-    defaultSource === 'chiusura-cassa' || defaultSource === 'overdue-2am';
+  const includeMonetaryTotals = true;
+  const roundedTotalGross = roundCurrency(totalGross);
+  const roundedCashTotal = roundCurrency(cashTotal);
+  const roundedCardTotal = roundCurrency(cardTotal);
 
   const closureSummary: ClosureXmlSummary = {
     businessDay,
@@ -382,13 +385,9 @@ export async function executeAndRegisterZClosure(params: {
     voidedCount,
     voidedTotal: roundedVoidedTotal,
     includeMonetaryTotals,
-    ...(includeMonetaryTotals
-      ? {
-          totalGross: roundCurrency(totalGross),
-          cashTotal: roundCurrency(cashTotal),
-          cardTotal: roundCurrency(cardTotal),
-        }
-      : {}),
+    totalGross: roundedTotalGross,
+    cashTotal: roundedCashTotal,
+    cardTotal: roundedCardTotal,
     adEStatus: isSentToAdE ? 'inviata' : 'non_inviata',
     adESentAt: isSentToAdE ? nowIso : undefined,
     adEMessage,
@@ -431,6 +430,9 @@ export async function executeAndRegisterZClosure(params: {
     receiptsCount,
     voidedCount,
     voidedTotal: roundedVoidedTotal,
+    totalGross: roundedTotalGross,
+    cashTotal: roundedCashTotal,
+    cardTotal: roundedCardTotal,
     adEStatus: isSentToAdE ? 'inviata' : 'non_inviata',
     adESentAt: isSentToAdE ? nowIso : undefined,
     adEMessage,

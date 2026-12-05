@@ -544,12 +544,94 @@ export function parseCustomQ3xXmlResponse(
   };
 }
 
+function isLocalPosBrowserHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  if (
+    !host ||
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host.endsWith('.local')
+  ) {
+    return true;
+  }
+  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!ipv4) return false;
+  const [a, b] = ipv4.slice(1).map(Number);
+  return a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
+}
+
+async function tryCustomRtViaBridgeOrLocalServer(
+  targetUrl: string,
+  ipAddress: string,
+  xmlPayload: string
+): Promise<{
+  reachedEndpoint: boolean;
+  ok?: boolean;
+  statusCode?: number;
+  body?: string;
+  error?: string;
+}> {
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 9500);
+  try {
+    const response = await fetch(targetUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ipAddress, xmlPayload }),
+      signal: controller.signal,
+    });
+    const contentType = response.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      return { reachedEndpoint: false };
+    }
+    const data = (await response.json().catch(() => ({}))) as {
+      ok?: boolean;
+      statusCode?: number;
+      body?: string;
+      error?: string;
+    };
+    return {
+      reachedEndpoint: true,
+      ok: Boolean(data.ok) && response.ok,
+      statusCode: data.statusCode ?? response.status,
+      body: data.body,
+      error: data.error,
+    };
+  } catch {
+    return { reachedEndpoint: false };
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+}
+
+async function isLocalPosBridgeActive(): Promise<boolean> {
+  try {
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 450);
+    try {
+      const res = await fetch('http://127.0.0.1:8081/custom-rt', {
+        method: 'GET',
+        signal: controller.signal,
+      });
+      return res.ok;
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+  } catch {
+    return false;
+  }
+}
+
 /**
  * [INTEGRAZIONE RT REALE CUSTOM Q3X-F]
- * Direct client-side HTTP POST to http://<IP_STAMPANTE>/xml/printer.htm
- * with Content-Type: text/xml; charset=utf-8.
- * Zero Node.js server dependencies; supports automatic CapacitorHttp fallback on Android APK
- * to bypass Chrome CORS / HTTPS-to-HTTP Mixed Content blocks.
+ * Sends HTTP POST to http://<IP_STAMPANTE>/xml/printer.htm (Content-Type: text/xml; charset=utf-8).
+ * Order of transport:
+ * 1. CapacitorHttp (Android APK native WebView — bypasses browser CORS & Mixed Content)
+ * 2. Local PC Bridge (http://127.0.0.1:8081/custom-rt — allows HTTPS cloud browsers on PC to talk to LAN printer)
+ * 3. Local server proxy (/api/stampanti/custom-rt — active when running local Express server)
+ * 4. Direct browser fetch() to http://<IP_STAMPANTE>/xml/printer.htm
  */
 export async function sendCustomQ3xXml(
   xmlPayload: string,
@@ -630,7 +712,79 @@ export async function sendCustomQ3xXml(
     }
   }
 
-  // 2. Direct Browser fetch() HTTP POST (no external server or Node.js bridge)
+  // 2. Local PC Bridge (http://127.0.0.1:8081/custom-rt) if running on the cashier PC
+  if (await isLocalPosBridgeActive()) {
+    const bridgeRes = await tryCustomRtViaBridgeOrLocalServer(
+      'http://127.0.0.1:8081/custom-rt',
+      settings.ipAddress,
+      xmlPayload
+    );
+    if (bridgeRes.reachedEndpoint) {
+      if (!bridgeRes.ok) {
+        return {
+          ok: false,
+          simulated: false,
+          endpointUrl,
+          xmlSent: xmlPayload,
+          rawResponse: bridgeRes.body,
+          errorCode: bridgeRes.statusCode
+            ? `HTTP_${bridgeRes.statusCode}`
+            : 'BRIDGE_ERROR',
+          message:
+            bridgeRes.error ||
+            `Custom Q3X-F RT (${settings.ipAddress}) non raggiungibile tramite Bridge PC Locale.`,
+        };
+      }
+      const parsed = parseCustomQ3xXmlResponse(bridgeRes.body || '');
+      return {
+        ok: parsed.ok,
+        simulated: false,
+        endpointUrl,
+        xmlSent: xmlPayload,
+        rawResponse: bridgeRes.body,
+        errorCode: parsed.code,
+        message: `${parsed.message} (via Bridge PC Locale)`,
+      };
+    }
+  }
+
+  // 3. Local Express Server Proxy (/api/stampanti/custom-rt) when hosted in shop LAN
+  if (isLocalPosBrowserHost()) {
+    const proxyRes = await tryCustomRtViaBridgeOrLocalServer(
+      '/api/stampanti/custom-rt',
+      settings.ipAddress,
+      xmlPayload
+    );
+    if (proxyRes.reachedEndpoint) {
+      if (!proxyRes.ok) {
+        return {
+          ok: false,
+          simulated: false,
+          endpointUrl,
+          xmlSent: xmlPayload,
+          rawResponse: proxyRes.body,
+          errorCode: proxyRes.statusCode
+            ? `HTTP_${proxyRes.statusCode}`
+            : 'LAN_PROXY_ERROR',
+          message:
+            proxyRes.error ||
+            `Custom Q3X-F RT (${settings.ipAddress}) non raggiungibile dal server locale.`,
+        };
+      }
+      const parsed = parseCustomQ3xXmlResponse(proxyRes.body || '');
+      return {
+        ok: parsed.ok,
+        simulated: false,
+        endpointUrl,
+        xmlSent: xmlPayload,
+        rawResponse: proxyRes.body,
+        errorCode: parsed.code,
+        message: parsed.message,
+      };
+    }
+  }
+
+  // 4. Direct Browser fetch() HTTP POST
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 9000);
 
@@ -693,13 +847,13 @@ export async function sendCustomQ3xXml(
     return {
       ok: false,
       simulated: false,
-      corsBlocked: likelyCorsOrMixed,
+      corsBlocked: likelyCorsOrMixed || isMixedContent,
       endpointUrl,
       xmlSent: xmlPayload,
       errorCode: isMixedContent ? 'MIXED_CONTENT_OR_CORS' : 'CORS_OR_NETWORK',
       message: isMixedContent
-        ? `Richiesta bloccata dalle policy CORS/Mixed Content del browser (pagina HTTPS -> ${endpointUrl}). Pacchettizza con Capacitor APK (CapacitorHttp attivo) oppure apri il gestionale in HTTP sulla rete locale del POS.`
-        : `Impossibile raggiungere Custom Q3X-F RT su ${endpointUrl} (${rawMsg}). La stampante potrebbe bloccare richieste CORS dal browser: usa l'APK Android Capacitor (CapacitorHttp) o verifica l'IP in LAN.`,
+        ? `Il browser blocca per sicurezza le chiamate da una pagina HTTPS verso l'IP locale HTTP (${endpointUrl}). Soluzioni: 1) Avvia il "Bridge PC (.mjs)" sul PC cassa, oppure 2) Usa l'APK Android Capacitor, oppure 3) Passa a "Simulazione (Test Offline)" per fare prove.`
+        : `Impossibile raggiungere Custom Q3X-F RT su ${endpointUrl} (${rawMsg}). Avvia il "Bridge PC (.mjs)" o verifica che l'IP sia sulla stessa rete Wi-Fi/LAN.`,
     };
   } finally {
     window.clearTimeout(timeoutId);
