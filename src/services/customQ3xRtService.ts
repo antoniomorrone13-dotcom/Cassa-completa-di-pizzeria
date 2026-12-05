@@ -373,11 +373,14 @@ export function buildCustomQ3xClosureSummarySlipXml(
 }
 
 /**
- * Printer status probe XML (<printerStatus />) for Custom Q3X-F RT connectivity test.
+ * Official Custom XML Protocol status probe (<printerCommand><queryPrinterStatus /></printerCommand>)
+ * for Custom Q3X-F RT connectivity & hardware state test.
  */
 export function buildCustomQ3xPrinterStatusXml(): string {
   return `<?xml version="1.0" encoding="utf-8"?>
-<printerStatus />`;
+<printerCommand>
+  <queryPrinterStatus />
+</printerCommand>`;
 }
 
 /**
@@ -510,6 +513,13 @@ function getCapacitorHttpPlugin(): CapacitorHttpPluginLike | null {
   return win.Capacitor?.Plugins?.CapacitorHttp || win.CapacitorHttp || null;
 }
 
+function extractXmlTagText(xml: string, tagName: string): string | null {
+  const match = xml.match(new RegExp(`<${tagName}>([\\s\\S]*?)<\\/${tagName}>`, 'i'));
+  if (!match?.[1]) return null;
+  const cleaned = match[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  return cleaned || null;
+}
+
 export function parseCustomQ3xXmlResponse(
   rawText: string
 ): { ok: boolean; code?: string; message: string } {
@@ -521,25 +531,45 @@ export function parseCustomQ3xXmlResponse(
     };
   }
 
-  const successMatch = trimmed.match(/success\s*=\s*["'](true|false)["']/i);
+  const successMatch = trimmed.match(/success\s*=\s*["'](true|false|0|1)["']/i);
   const codeMatch =
     trimmed.match(/\bcode\s*=\s*["']([^"']*)["']/i) ||
     trimmed.match(/<errorCode>([^<]+)<\/errorCode>/i);
   const statusMatch = trimmed.match(/\bstatus\s*=\s*["']([^"']*)["']/i);
 
-  if (successMatch?.[1]?.toLowerCase() === 'false') {
+  const printerStatus = extractXmlTagText(trimmed, 'printerStatus');
+  const fpStatus = extractXmlTagText(trimmed, 'fpStatus');
+  const responseBuf = extractXmlTagText(trimmed, 'responseBuf');
+  const lastCommand = extractXmlTagText(trimmed, 'lastCommand');
+  const addInfoMsg =
+    extractXmlTagText(trimmed, 'message') || extractXmlTagText(trimmed, 'error');
+
+  const diagnosticParts: string[] = [];
+  if (lastCommand) diagnosticParts.push(`comando: ${lastCommand}`);
+  if (printerStatus) diagnosticParts.push(`printerStatus: ${printerStatus}`);
+  if (fpStatus) diagnosticParts.push(`fpStatus: ${fpStatus}`);
+  if (responseBuf) diagnosticParts.push(`dettaglio: ${responseBuf}`);
+  if (addInfoMsg) diagnosticParts.push(addInfoMsg);
+  const diagnosticSuffix =
+    diagnosticParts.length > 0 ? ` (${diagnosticParts.join(' · ')})` : '';
+
+  const successVal = successMatch?.[1]?.toLowerCase();
+  const isFailure = successVal === 'false' || successVal === '0';
+
+  if (isFailure) {
     const code = codeMatch?.[1] || 'CUSTOM_RT_ERROR';
     return {
       ok: false,
       code,
       message: `Custom Q3X-F RT ha restituito errore (${code})${
         statusMatch?.[1] ? ` — stato: ${statusMatch[1]}` : ''
-      }.`,
+      }${diagnosticSuffix}.`,
     };
   }
 
   if (
-    successMatch?.[1]?.toLowerCase() === 'true' ||
+    successVal === 'true' ||
+    successVal === '1' ||
     /<printerStatus/i.test(trimmed) ||
     /<response/i.test(trimmed) ||
     /<printerFiscal/i.test(trimmed)
@@ -547,7 +577,7 @@ export function parseCustomQ3xXmlResponse(
     return {
       ok: true,
       code: codeMatch?.[1],
-      message: 'Custom Q3X-F RT raggiungibile: comando eseguito con successo.',
+      message: `Custom Q3X-F RT raggiungibile: comando eseguito con successo${diagnosticSuffix}.`,
     };
   }
 

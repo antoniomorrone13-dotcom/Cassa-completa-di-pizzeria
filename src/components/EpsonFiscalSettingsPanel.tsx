@@ -193,7 +193,9 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
       if (result.bridgeActive !== undefined) {
         setBridgeStatus(result.bridgeActive ? 'active' : 'inactive');
       }
-      if (result.simulated) setShowTestXml(true);
+      if (result.simulated || (!result.ok && result.rawResponse)) {
+        setShowTestXml(true);
+      }
       return;
     }
 
@@ -950,7 +952,7 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
                 <Printer className="w-4 h-4 text-orange-400" />
                 <span>
                   {isCustomDriver
-                    ? 'Test Connessione RT (<printerStatus />)'
+                    ? 'Test Connessione RT (<queryPrinterStatus />)'
                     : 'Test Connessione / Stampa Non Fiscale'}
                 </span>
               </>
