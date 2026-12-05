@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express, { type Response } from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -136,26 +137,93 @@ function parseCustomRtTarget(rawIp: unknown): { host: string; port: number } {
   return { host, port };
 }
 
-function postXmlOverHttp(
+function md5Hex(input: string): string {
+  return crypto.createHash('md5').update(input, 'utf-8').digest('hex');
+}
+
+function parseDigestChallenge(headerValue: string): Record<string, string> {
+  const params: Record<string, string> = {};
+  const stripped = headerValue.replace(/^Digest\s+/i, '');
+  const regex = /([a-zA-Z0-9_-]+)=(?:"([^"]*)"|([^\s,]*))/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(stripped)) !== null) {
+    params[match[1].toLowerCase()] = match[2] !== undefined ? match[2] : match[3] || '';
+  }
+  return params;
+}
+
+function buildDigestAuthorizationHeader(
+  method: string,
+  uri: string,
+  username: string,
+  password: string,
+  wwwAuthenticateHeader: string
+): string | null {
+  const params = parseDigestChallenge(wwwAuthenticateHeader);
+  if (!params.realm || !params.nonce) return null;
+  const algorithm = (params.algorithm || 'MD5').toUpperCase();
+  const cnonce = crypto.randomBytes(8).toString('hex');
+  const nc = '00000001';
+
+  let ha1 = md5Hex(`${username}:${params.realm}:${password}`);
+  if (algorithm === 'MD5-SESS') {
+    ha1 = md5Hex(`${ha1}:${params.nonce}:${cnonce}`);
+  }
+  const ha2 = md5Hex(`${method}:${uri}`);
+
+  const qopList = (params.qop || '')
+    .split(',')
+    .map((q) => q.trim().toLowerCase())
+    .filter(Boolean);
+  const selectedQop = qopList.includes('auth') ? 'auth' : '';
+
+  const responseDigest = selectedQop
+    ? md5Hex(`${ha1}:${params.nonce}:${nc}:${cnonce}:${selectedQop}:${ha2}`)
+    : md5Hex(`${ha1}:${params.nonce}:${ha2}`);
+
+  const parts = [
+    `username="${username}"`,
+    `realm="${params.realm}"`,
+    `nonce="${params.nonce}"`,
+    `uri="${uri}"`,
+    `response="${responseDigest}"`,
+  ];
+  if (params.algorithm) parts.push(`algorithm=${params.algorithm}`);
+  if (params.opaque) parts.push(`opaque="${params.opaque}"`);
+  if (selectedQop) {
+    parts.push(`qop=${selectedQop}`);
+    parts.push(`nc=${nc}`);
+    parts.push(`cnonce="${cnonce}"`);
+  }
+  return `Digest ${parts.join(', ')}`;
+}
+
+function postXmlSingleHttpRequest(
   host: string,
   port: number,
   pathName: string,
   xmlPayload: string,
+  authorizationHeader?: string,
   timeoutMs: number = 9000
-): Promise<{ statusCode: number; body: string }> {
+): Promise<{ statusCode: number; body: string; wwwAuthenticate?: string }> {
   return new Promise((resolve, reject) => {
     const payloadBuffer = Buffer.from(xmlPayload, 'utf-8');
+    const headers: Record<string, string | number> = {
+      'Content-Type': 'text/xml; charset=utf-8',
+      'Content-Length': payloadBuffer.length,
+      Connection: 'close',
+    };
+    if (authorizationHeader) {
+      headers.Authorization = authorizationHeader;
+    }
+
     const req = http.request(
       {
         host,
         port,
         path: pathName,
         method: 'POST',
-        headers: {
-          'Content-Type': 'text/xml; charset=utf-8',
-          'Content-Length': payloadBuffer.length,
-          Connection: 'close',
-        },
+        headers,
       },
       (resp) => {
         const chunks: Buffer[] = [];
@@ -163,9 +231,12 @@ function postXmlOverHttp(
           chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
         );
         resp.on('end', () => {
+          const rawAuth = resp.headers['www-authenticate'];
+          const wwwAuthenticate = Array.isArray(rawAuth) ? rawAuth[0] : rawAuth;
           resolve({
             statusCode: resp.statusCode || 200,
             body: Buffer.concat(chunks).toString('utf-8'),
+            wwwAuthenticate,
           });
         });
       }
@@ -181,6 +252,55 @@ function postXmlOverHttp(
     req.write(payloadBuffer);
     req.end();
   });
+}
+
+async function postXmlOverHttp(
+  host: string,
+  port: number,
+  pathName: string,
+  xmlPayload: string,
+  auth?: { username?: string; password?: string },
+  timeoutMs: number = 9000
+): Promise<{ statusCode: number; body: string }> {
+  const firstRes = await postXmlSingleHttpRequest(
+    host,
+    port,
+    pathName,
+    xmlPayload,
+    undefined,
+    timeoutMs
+  );
+
+  const username = (auth?.username || '').trim();
+  const password = auth?.password ?? '';
+  if (firstRes.statusCode !== 401 || (!username && !password)) {
+    return { statusCode: firstRes.statusCode, body: firstRes.body };
+  }
+
+  const challenge = firstRes.wwwAuthenticate || '';
+  let authHeader: string | null = null;
+  if (/^Digest\s+/i.test(challenge)) {
+    authHeader = buildDigestAuthorizationHeader(
+      'POST',
+      pathName,
+      username,
+      password,
+      challenge
+    );
+  }
+  if (!authHeader) {
+    authHeader = `Basic ${Buffer.from(`${username}:${password}`, 'utf-8').toString('base64')}`;
+  }
+
+  const retryRes = await postXmlSingleHttpRequest(
+    host,
+    port,
+    pathName,
+    xmlPayload,
+    authHeader,
+    timeoutMs
+  );
+  return { statusCode: retryRes.statusCode, body: retryRes.body };
 }
 
 function testLanTcpPrinter(
@@ -675,6 +795,10 @@ ${menuSummary}`;
       const { host, port } = parseCustomRtTarget(req.body?.ipAddress);
       const xmlPayload =
         typeof req.body?.xmlPayload === 'string' ? req.body.xmlPayload : '';
+      const username =
+        typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+      const password =
+        typeof req.body?.password === 'string' ? req.body.password : '';
       if (!xmlPayload.trim() || xmlPayload.length > 524288) {
         return res.status(400).json({
           ok: false,
@@ -686,12 +810,14 @@ ${menuSummary}`;
         port,
         '/xml/printer.htm',
         xmlPayload,
+        { username, password },
         9000
       );
       return res.json({
         ok: rtResponse.statusCode >= 200 && rtResponse.statusCode < 300,
         statusCode: rtResponse.statusCode,
         body: rtResponse.body,
+        authAttempted: Boolean(username || password),
       });
     } catch (error) {
       if (error instanceof CashSessionError) {

@@ -8,6 +8,8 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileCode2,
   FileText,
   Loader2,
@@ -96,6 +98,7 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
     'checking'
   );
   const [copiedTermuxCmd, setCopiedTermuxCmd] = useState<boolean>(false);
+  const [showRtPassword, setShowRtPassword] = useState<boolean>(false);
   const isInsideIframe =
     typeof window !== 'undefined' && window.self !== window.top;
   const isAndroidDevice =
@@ -333,7 +336,7 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
   };
 
   const termuxCommand =
-    'termux-setup-storage && pkg update -y && pkg install nodejs -y && node ~/storage/downloads/custom-pos-bridge.mjs';
+    'command -v node >/dev/null 2>&1 || (termux-setup-storage && pkg update -y && pkg install nodejs -y); node "$(ls -t ~/storage/downloads/custom-pos-bridge*.mjs | head -n1)"';
 
   const handleCopyTermuxCommand = async () => {
     try {
@@ -552,6 +555,74 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
                   className="w-full h-11 px-3.5 rounded-xl border border-stone-300 bg-white font-mono-num text-sm font-bold text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
                 />
               </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-stone-200 bg-stone-50/70 p-3.5">
+              <div>
+                <label
+                  htmlFor="custom-rt-username-input"
+                  className="block text-xs font-semibold text-stone-700 mb-1"
+                >
+                  Username Web Server RT (opzionale)
+                </label>
+                <input
+                  id="custom-rt-username-input"
+                  type="text"
+                  autoComplete="off"
+                  value={draft.customQ3x.username ?? ''}
+                  onChange={(e) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      customQ3x: { ...prev.customQ3x, username: e.target.value },
+                    }))
+                  }
+                  onBlur={() => commitDraft((prev) => prev)}
+                  placeholder="Es. Matricola RT o admin"
+                  className="w-full h-11 px-3.5 rounded-xl border border-stone-300 bg-white font-mono-num text-sm font-bold text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="custom-rt-password-input"
+                  className="block text-xs font-semibold text-stone-700 mb-1"
+                >
+                  Password Web Server RT (opzionale)
+                </label>
+                <div className="relative">
+                  <input
+                    id="custom-rt-password-input"
+                    type={showRtPassword ? 'text' : 'password'}
+                    autoComplete="off"
+                    value={draft.customQ3x.password ?? ''}
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        customQ3x: { ...prev.customQ3x, password: e.target.value },
+                      }))
+                    }
+                    onBlur={() => commitDraft((prev) => prev)}
+                    placeholder="Matricola RT o password HTTP"
+                    className="w-full h-11 pl-3.5 pr-11 rounded-xl border border-stone-300 bg-white font-mono-num text-sm font-bold text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowRtPassword((prev) => !prev)}
+                    aria-label={showRtPassword ? 'Nascondi password RT' : 'Mostra password RT'}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-stone-500 hover:bg-stone-100 hover:text-stone-900 cursor-pointer"
+                  >
+                    {showRtPassword ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+              <p className="sm:col-span-2 text-[11px] text-stone-500 leading-snug">
+                Necessario solo se la Custom Q3X-F RT risponde{' '}
+                <strong className="text-stone-700">401 Unauthorized</strong>: su molte casse Custom RT username e password coincidono con la{' '}
+                <strong className="text-stone-700">Matricola RT</strong> riportata sull&apos;etichetta fiscale.
+              </p>
             </div>
 
             <div className="rounded-xl border border-stone-200 bg-stone-50 px-3.5 py-2.5 flex flex-col gap-1.5">
@@ -997,6 +1068,50 @@ export const EpsonFiscalSettingsPanel: React.FC<EpsonFiscalSettingsPanelProps> =
                             <span>Passa a Simulazione Offline</span>
                           </button>
                         </div>
+                      </div>
+                    )}
+                  {!testResult.ok &&
+                    testResult.errorCode === 'HTTP_401' &&
+                    'needsBridgeUpdate' in testResult &&
+                    testResult.needsBridgeUpdate && (
+                      <div className="mt-2.5 flex flex-wrap gap-2">
+                        {isAndroidDevice ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={handleDownloadPosBridge}
+                              className="h-9 px-3 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>Riscarica Bridge Aggiornato (.mjs)</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyTermuxCommand()}
+                              className="h-9 px-3 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 text-stone-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              {copiedTermuxCmd ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-700" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                              <span>
+                                {copiedTermuxCmd
+                                  ? 'Comando Termux Copiato'
+                                  : 'Copia Comando Termux'}
+                              </span>
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={handleDownloadWindowsBatBridge}
+                            className="h-9 px-3 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Riscarica Bridge Windows (.bat)</span>
+                          </button>
+                        )}
                       </div>
                     )}
                 </div>

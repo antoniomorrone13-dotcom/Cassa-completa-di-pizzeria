@@ -180,6 +180,8 @@ export type RtDriverBrand = 'custom-q3x-rt' | 'epson-rt';
 export interface CustomQ3xRtSettings {
   ipAddress: string;
   operator: string;
+  username?: string;
+  password?: string;
   workMode: EpsonWorkMode;
   useCapacitorHttpFallback: boolean;
   printNonFiscalOnInvoice: boolean;

@@ -18,6 +18,8 @@ import {
 export const DEFAULT_CUSTOM_Q3X_SETTINGS: CustomQ3xRtSettings = {
   ipAddress: '192.168.1.100',
   operator: '1',
+  username: '',
+  password: '',
   workMode: 'simulation',
   useCapacitorHttpFallback: true,
   printNonFiscalOnInvoice: true,
@@ -71,6 +73,14 @@ export function normalizeCustomQ3xSettings(
       typeof raw?.operator === 'string' && raw.operator.trim()
         ? raw.operator.trim()
         : DEFAULT_CUSTOM_Q3X_SETTINGS.operator,
+    username:
+      typeof raw?.username === 'string'
+        ? raw.username.trim()
+        : DEFAULT_CUSTOM_Q3X_SETTINGS.username,
+    password:
+      typeof raw?.password === 'string'
+        ? raw.password
+        : DEFAULT_CUSTOM_Q3X_SETTINGS.password,
     workMode:
       raw?.workMode === 'real' || raw?.workMode === 'simulation'
         ? raw.workMode
@@ -477,6 +487,7 @@ export interface CustomQ3xDispatchResult {
   corsBlocked?: boolean;
   inIframe?: boolean;
   bridgeActive?: boolean;
+  needsBridgeUpdate?: boolean;
   usedCapacitorHttp?: boolean;
   endpointUrl: string;
   xmlSent: string;
@@ -564,16 +575,199 @@ function isLocalPosBrowserHost(): boolean {
   return a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
 }
 
+function md5HexUtf8(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  const k: number[] = [
+    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+  ];
+  const s = [
+    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+    5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+    6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+  ];
+  const origLen = bytes.length;
+  const paddedLen = (((origLen + 8) >> 6) + 1) << 6;
+  const msg = new Uint8Array(paddedLen);
+  msg.set(bytes);
+  msg[origLen] = 0x80;
+  const bitLen = origLen * 8;
+  const view = new DataView(msg.buffer);
+  view.setUint32(paddedLen - 8, bitLen >>> 0, true);
+  view.setUint32(paddedLen - 4, Math.floor(bitLen / 0x100000000) >>> 0, true);
+
+  let a0 = 0x67452301;
+  let b0 = 0xefcdab89;
+  let c0 = 0x98badcfe;
+  let d0 = 0x10325476;
+
+  for (let i = 0; i < paddedLen; i += 64) {
+    const m: number[] = [];
+    for (let j = 0; j < 16; j += 1) {
+      m[j] = view.getUint32(i + j * 4, true);
+    }
+    let a = a0;
+    let b = b0;
+    let c = c0;
+    let d = d0;
+    for (let j = 0; j < 64; j += 1) {
+      let f = 0;
+      let g = 0;
+      if (j < 16) {
+        f = (b & c) | (~b & d);
+        g = j;
+      } else if (j < 32) {
+        f = (d & b) | (~d & c);
+        g = (5 * j + 1) % 16;
+      } else if (j < 48) {
+        f = b ^ c ^ d;
+        g = (3 * j + 5) % 16;
+      } else {
+        f = c ^ (b | ~d);
+        g = (7 * j) % 16;
+      }
+      f = (f + a + k[j] + m[g]) >>> 0;
+      a = d;
+      d = c;
+      c = b;
+      const shift = s[j];
+      b = (b + ((f << shift) | (f >>> (32 - shift)))) >>> 0;
+    }
+    a0 = (a0 + a) >>> 0;
+    b0 = (b0 + b) >>> 0;
+    c0 = (c0 + c) >>> 0;
+    d0 = (d0 + d) >>> 0;
+  }
+
+  const toHexLe = (n: number) => {
+    let out = '';
+    for (let i = 0; i < 4; i += 1) {
+      out += ((n >>> (i * 8)) & 0xff).toString(16).padStart(2, '0');
+    }
+    return out;
+  };
+  return `${toHexLe(a0)}${toHexLe(b0)}${toHexLe(c0)}${toHexLe(d0)}`;
+}
+
+function buildBasicAuthHeader(username: string, password: string): string {
+  const bytes = new TextEncoder().encode(`${username}:${password}`);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return `Basic ${btoa(binary)}`;
+}
+
+function buildDigestAuthHeaderClient(
+  method: string,
+  uri: string,
+  username: string,
+  password: string,
+  wwwAuthHeader: string
+): string | null {
+  const params: Record<string, string> = {};
+  const stripped = wwwAuthHeader.replace(/^Digest\s+/i, '');
+  const regex = /([a-zA-Z0-9_-]+)=(?:"([^"]*)"|([^\s,]*))/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(stripped)) !== null) {
+    params[match[1].toLowerCase()] =
+      match[2] !== undefined ? match[2] : match[3] || '';
+  }
+  if (!params.realm || !params.nonce) return null;
+
+  const nc = '00000001';
+  const cnonce = md5HexUtf8(`${Date.now()}-${Math.random()}`).slice(0, 16);
+  let ha1 = md5HexUtf8(`${username}:${params.realm}:${password}`);
+  if ((params.algorithm || 'MD5').toUpperCase() === 'MD5-SESS') {
+    ha1 = md5HexUtf8(`${ha1}:${params.nonce}:${cnonce}`);
+  }
+  const ha2 = md5HexUtf8(`${method}:${uri}`);
+  const qopList = (params.qop || '')
+    .split(',')
+    .map((q) => q.trim().toLowerCase())
+    .filter(Boolean);
+  const selectedQop = qopList.includes('auth') ? 'auth' : '';
+  const responseDigest = selectedQop
+    ? md5HexUtf8(`${ha1}:${params.nonce}:${nc}:${cnonce}:${selectedQop}:${ha2}`)
+    : md5HexUtf8(`${ha1}:${params.nonce}:${ha2}`);
+
+  const parts = [
+    `username="${username}"`,
+    `realm="${params.realm}"`,
+    `nonce="${params.nonce}"`,
+    `uri="${uri}"`,
+    `response="${responseDigest}"`,
+  ];
+  if (params.algorithm) parts.push(`algorithm=${params.algorithm}`);
+  if (params.opaque) parts.push(`opaque="${params.opaque}"`);
+  if (selectedQop) {
+    parts.push(`qop=${selectedQop}`);
+    parts.push(`nc=${nc}`);
+    parts.push(`cnonce="${cnonce}"`);
+  }
+  return `Digest ${parts.join(', ')}`;
+}
+
+function formatCustomRtHttpError(
+  statusCode: number,
+  ipAddress: string,
+  rawBody: string,
+  hasCredentials: boolean,
+  bridgeVersion?: number,
+  authAttempted?: boolean
+): { message: string; needsBridgeUpdate: boolean } {
+  if (statusCode === 401) {
+    if (!hasCredentials) {
+      return {
+        needsBridgeUpdate: false,
+        message: `La Custom Q3X-F RT (${ipAddress}) richiede autenticazione HTTP (401 Unauthorized). Inserisci Username e Password del Web Server della cassa qui sopra (su Custom RT di solito è la Matricola RT in entrambi i campi) e riprova.`,
+      };
+    }
+    if (bridgeVersion !== undefined && bridgeVersion < 2 && !authAttempted) {
+      return {
+        needsBridgeUpdate: true,
+        message: `Credenziali inserite, ma il Bridge locale in esecuzione è una versione precedente: riscarica "custom-pos-bridge.mjs" e riavvialo in Termux/PC per inviare Username e Password alla cassa.`,
+      };
+    }
+    if (authAttempted === false) {
+      return {
+        needsBridgeUpdate: true,
+        message: `La cassa ${ipAddress} richiede autenticazione (401), ma il Bridge attivo non ha inviato le credenziali: riscarica e riavvia il Bridge aggiornato (.mjs).`,
+      };
+    }
+    return {
+      needsBridgeUpdate: false,
+      message: `Autenticazione rifiutata da Custom Q3X-F RT (${ipAddress}) — HTTP 401. Verifica Username e Password del Web Server della stampante (es. Matricola RT sull'etichetta fiscale oppure credenziali impostate dal tecnico).`,
+    };
+  }
+  const cleanSnippet = rawBody.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+  return {
+    needsBridgeUpdate: false,
+    message: `Custom Q3X-F RT (${ipAddress}) ha risposto HTTP ${statusCode}${cleanSnippet ? `: ${cleanSnippet}` : '.'}`,
+  };
+}
+
 async function tryCustomRtViaBridgeOrLocalServer(
   targetUrl: string,
   ipAddress: string,
-  xmlPayload: string
+  xmlPayload: string,
+  username: string,
+  password: string
 ): Promise<{
   reachedEndpoint: boolean;
   ok?: boolean;
   statusCode?: number;
   body?: string;
   error?: string;
+  bridgeVersion?: number;
+  authAttempted?: boolean;
 }> {
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 9500);
@@ -581,7 +775,7 @@ async function tryCustomRtViaBridgeOrLocalServer(
     const response = await fetch(targetUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ipAddress, xmlPayload }),
+      body: JSON.stringify({ ipAddress, xmlPayload, username, password }),
       signal: controller.signal,
     });
     const contentType = response.headers.get('content-type') || '';
@@ -593,6 +787,8 @@ async function tryCustomRtViaBridgeOrLocalServer(
       statusCode?: number;
       body?: string;
       error?: string;
+      bridgeVersion?: number;
+      authAttempted?: boolean;
     };
     return {
       reachedEndpoint: true,
@@ -600,6 +796,8 @@ async function tryCustomRtViaBridgeOrLocalServer(
       statusCode: data.statusCode ?? response.status,
       body: data.body,
       error: data.error,
+      bridgeVersion: data.bridgeVersion,
+      authAttempted: data.authAttempted,
     };
   } catch {
     return { reachedEndpoint: false };
@@ -635,7 +833,7 @@ export async function probeLocalCustomRtBridge(): Promise<string | null> {
  * Sends HTTP POST to http://<IP_STAMPANTE>/xml/printer.htm (Content-Type: text/xml; charset=utf-8).
  * Order of transport:
  * 1. CapacitorHttp (Android APK native WebView — bypasses browser CORS & Mixed Content)
- * 2. Local PC Bridge (http://127.0.0.1:8081/custom-rt — allows HTTPS cloud browsers on PC to talk to LAN printer)
+ * 2. Local PC/Termux Bridge (http://127.0.0.1:8081/custom-rt — handles Digest/Basic HTTP auth + LAN)
  * 3. Local server proxy (/api/stampanti/custom-rt — active when running local Express server)
  * 4. Direct browser fetch() to http://<IP_STAMPANTE>/xml/printer.htm
  */
@@ -644,6 +842,9 @@ export async function sendCustomQ3xXml(
   settings: CustomQ3xRtSettings
 ): Promise<CustomQ3xDispatchResult> {
   const endpointUrl = buildCustomQ3xEndpoint(settings.ipAddress);
+  const rtUsername = (settings.username || '').trim();
+  const rtPassword = settings.password || '';
+  const hasCredentials = Boolean(rtUsername || rtPassword);
 
   if (settings.workMode === 'simulation') {
     return {
@@ -662,24 +863,54 @@ export async function sendCustomQ3xXml(
     : null;
   if (capHttp && (capHttp.post || capHttp.request)) {
     try {
-      const capOptions = {
-        url: endpointUrl,
-        headers: {
-          'Content-Type': 'text/xml; charset=utf-8',
-        },
-        data: xmlPayload,
-        connectTimeout: 8000,
-        readTimeout: 10000,
+      const baseHeaders: Record<string, string> = {
+        'Content-Type': 'text/xml; charset=utf-8',
       };
-      const capRes = capHttp.post
-        ? await capHttp.post(capOptions)
-        : await capHttp.request!({ method: 'POST', ...capOptions });
+      const sendCap = (headers: Record<string, string>) => {
+        const opts = {
+          url: endpointUrl,
+          headers,
+          data: xmlPayload,
+          connectTimeout: 8000,
+          readTimeout: 10000,
+        };
+        return capHttp.post
+          ? capHttp.post(opts)
+          : capHttp.request!({ method: 'POST', ...opts });
+      };
+
+      let capRes = await sendCap(baseHeaders);
+      if (capRes.status === 401 && hasCredentials) {
+        const wwwAuth =
+          capRes.headers?.['www-authenticate'] ||
+          capRes.headers?.['WWW-Authenticate'] ||
+          '';
+        const authHeader =
+          (/^Digest\s+/i.test(wwwAuth) &&
+            buildDigestAuthHeaderClient(
+              'POST',
+              '/xml/printer.htm',
+              rtUsername,
+              rtPassword,
+              wwwAuth
+            )) ||
+          buildBasicAuthHeader(rtUsername, rtPassword);
+        capRes = await sendCap({ ...baseHeaders, Authorization: authHeader });
+      }
 
       const rawText =
         typeof capRes.data === 'string'
           ? capRes.data
           : JSON.stringify(capRes.data ?? '');
       if (capRes.status < 200 || capRes.status >= 300) {
+        const formatted = formatCustomRtHttpError(
+          capRes.status,
+          settings.ipAddress,
+          rawText,
+          hasCredentials,
+          undefined,
+          hasCredentials
+        );
         return {
           ok: false,
           simulated: false,
@@ -688,7 +919,7 @@ export async function sendCustomQ3xXml(
           xmlSent: xmlPayload,
           rawResponse: rawText,
           errorCode: `HTTP_${capRes.status}`,
-          message: `Errore HTTP ${capRes.status} da Custom Q3X-F RT (${settings.ipAddress}).`,
+          message: formatted.message,
         };
       }
 
@@ -718,16 +949,39 @@ export async function sendCustomQ3xXml(
     }
   }
 
-  // 2. Local PC Bridge (http://127.0.0.1:8081/custom-rt or http://localhost:8081/custom-rt)
+  // 2. Local PC/Termux Bridge (http://127.0.0.1:8081/custom-rt or http://localhost:8081/custom-rt)
   const activeBridgeBase = await probeLocalCustomRtBridge();
   if (activeBridgeBase) {
     const bridgeRes = await tryCustomRtViaBridgeOrLocalServer(
       `${activeBridgeBase}/custom-rt`,
       settings.ipAddress,
-      xmlPayload
+      xmlPayload,
+      rtUsername,
+      rtPassword
     );
     if (bridgeRes.reachedEndpoint) {
       if (!bridgeRes.ok) {
+        if (bridgeRes.statusCode) {
+          const formatted = formatCustomRtHttpError(
+            bridgeRes.statusCode,
+            settings.ipAddress,
+            bridgeRes.body || bridgeRes.error || '',
+            hasCredentials,
+            bridgeRes.bridgeVersion ?? 1,
+            bridgeRes.authAttempted
+          );
+          return {
+            ok: false,
+            simulated: false,
+            bridgeActive: true,
+            needsBridgeUpdate: formatted.needsBridgeUpdate,
+            endpointUrl,
+            xmlSent: xmlPayload,
+            rawResponse: bridgeRes.body,
+            errorCode: `HTTP_${bridgeRes.statusCode}`,
+            message: formatted.message,
+          };
+        }
         return {
           ok: false,
           simulated: false,
@@ -735,12 +989,10 @@ export async function sendCustomQ3xXml(
           endpointUrl,
           xmlSent: xmlPayload,
           rawResponse: bridgeRes.body,
-          errorCode: bridgeRes.statusCode
-            ? `HTTP_${bridgeRes.statusCode}`
-            : 'BRIDGE_TARGET_UNREACHABLE',
+          errorCode: 'BRIDGE_TARGET_UNREACHABLE',
           message:
             bridgeRes.error ||
-            `Bridge PC attivo, ma la stampante ${settings.ipAddress} non risponde su LAN (controlla IP, cavo rete o accensione della cassa).`,
+            `Bridge locale attivo, ma la stampante ${settings.ipAddress} non risponde su LAN (controlla IP, cavo rete o accensione della cassa).`,
         };
       }
       const parsed = parseCustomQ3xXmlResponse(bridgeRes.body || '');
@@ -752,7 +1004,7 @@ export async function sendCustomQ3xXml(
         xmlSent: xmlPayload,
         rawResponse: bridgeRes.body,
         errorCode: parsed.code,
-        message: `${parsed.message} (via Bridge PC Locale)`,
+        message: `${parsed.message} (via Bridge Locale)`,
       };
     }
   }
@@ -762,19 +1014,38 @@ export async function sendCustomQ3xXml(
     const proxyRes = await tryCustomRtViaBridgeOrLocalServer(
       '/api/stampanti/custom-rt',
       settings.ipAddress,
-      xmlPayload
+      xmlPayload,
+      rtUsername,
+      rtPassword
     );
     if (proxyRes.reachedEndpoint) {
       if (!proxyRes.ok) {
+        if (proxyRes.statusCode) {
+          const formatted = formatCustomRtHttpError(
+            proxyRes.statusCode,
+            settings.ipAddress,
+            proxyRes.body || proxyRes.error || '',
+            hasCredentials,
+            undefined,
+            proxyRes.authAttempted
+          );
+          return {
+            ok: false,
+            simulated: false,
+            endpointUrl,
+            xmlSent: xmlPayload,
+            rawResponse: proxyRes.body,
+            errorCode: `HTTP_${proxyRes.statusCode}`,
+            message: formatted.message,
+          };
+        }
         return {
           ok: false,
           simulated: false,
           endpointUrl,
           xmlSent: xmlPayload,
           rawResponse: proxyRes.body,
-          errorCode: proxyRes.statusCode
-            ? `HTTP_${proxyRes.statusCode}`
-            : 'LAN_PROXY_ERROR',
+          errorCode: 'LAN_PROXY_ERROR',
           message:
             proxyRes.error ||
             `Custom Q3X-F RT (${settings.ipAddress}) non raggiungibile dal server locale.`,
@@ -798,17 +1069,54 @@ export async function sendCustomQ3xXml(
   const timeoutId = window.setTimeout(() => controller.abort(), 9000);
 
   try {
-    const response = await fetch(endpointUrl, {
+    const headers: Record<string, string> = {
+      'Content-Type': 'text/xml; charset=utf-8',
+    };
+    if (hasCredentials) {
+      headers.Authorization = buildBasicAuthHeader(rtUsername, rtPassword);
+    }
+
+    let response = await fetch(endpointUrl, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'text/xml; charset=utf-8',
-      },
+      headers,
       body: xmlPayload,
       signal: controller.signal,
     });
 
+    if (response.status === 401 && hasCredentials) {
+      const wwwAuth = response.headers.get('www-authenticate') || '';
+      if (/^Digest\s+/i.test(wwwAuth)) {
+        const digestHeader = buildDigestAuthHeaderClient(
+          'POST',
+          '/xml/printer.htm',
+          rtUsername,
+          rtPassword,
+          wwwAuth
+        );
+        if (digestHeader) {
+          response = await fetch(endpointUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'text/xml; charset=utf-8',
+              Authorization: digestHeader,
+            },
+            body: xmlPayload,
+            signal: controller.signal,
+          });
+        }
+      }
+    }
+
     const rawResponse = await response.text().catch(() => '');
     if (!response.ok) {
+      const formatted = formatCustomRtHttpError(
+        response.status,
+        settings.ipAddress,
+        rawResponse,
+        hasCredentials,
+        undefined,
+        hasCredentials
+      );
       return {
         ok: false,
         simulated: false,
@@ -816,9 +1124,7 @@ export async function sendCustomQ3xXml(
         xmlSent: xmlPayload,
         rawResponse,
         errorCode: `HTTP_${response.status}`,
-        message: `Custom Q3X-F RT ha risposto HTTP ${response.status}: ${
-          rawResponse.trim().slice(0, 120) || response.statusText
-        }`,
+        message: formatted.message,
       };
     }
 

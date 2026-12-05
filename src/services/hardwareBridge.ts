@@ -1549,7 +1549,8 @@ export function buildLocalP3lBridgeScript(
   const safePort = Number.isInteger(defaultPort) && defaultPort > 0 ? defaultPort : 9100;
   const safeRtIp = defaultRtIp.trim() || '192.168.1.103';
   return `// Bridge Locale POS -> Custom P3L (TCP ${safeIp}:${safePort}) + Custom Q3X-F RT (http://${safeRtIp}/xml/printer.htm)
-// Avvio su PC in negozio: node custom-p3l-bridge.mjs
+// Avvio su PC / Termux Android: node custom-pos-bridge.mjs
+import crypto from 'node:crypto';
 import http from 'node:http';
 import net from 'node:net';
 
@@ -1557,6 +1558,58 @@ const LISTEN_PORT = 8081;
 const DEFAULT_IP = ${JSON.stringify(safeIp)};
 const DEFAULT_PORT = ${safePort};
 const DEFAULT_RT_IP = ${JSON.stringify(safeRtIp)};
+
+function md5Hex(input) {
+  return crypto.createHash('md5').update(String(input), 'utf-8').digest('hex');
+}
+
+function parseDigestChallenge(headerValue) {
+  const params = {};
+  const stripped = String(headerValue || '').replace(/^Digest\\s+/i, '');
+  const regex = /([a-zA-Z0-9_-]+)=(?:"([^"]*)"|([^\\s,]*))/g;
+  let match;
+  while ((match = regex.exec(stripped)) !== null) {
+    params[match[1].toLowerCase()] = match[2] !== undefined ? match[2] : match[3] || '';
+  }
+  return params;
+}
+
+function buildDigestHeader(method, uri, username, password, wwwAuth) {
+  const params = parseDigestChallenge(wwwAuth);
+  if (!params.realm || !params.nonce) return null;
+  const algorithm = (params.algorithm || 'MD5').toUpperCase();
+  const cnonce = crypto.randomBytes(8).toString('hex');
+  const nc = '00000001';
+  let ha1 = md5Hex(username + ':' + params.realm + ':' + password);
+  if (algorithm === 'MD5-SESS') {
+    ha1 = md5Hex(ha1 + ':' + params.nonce + ':' + cnonce);
+  }
+  const ha2 = md5Hex(method + ':' + uri);
+  const qopList = (params.qop || '')
+    .split(',')
+    .map((q) => q.trim().toLowerCase())
+    .filter(Boolean);
+  const selectedQop = qopList.includes('auth') ? 'auth' : '';
+  const responseDigest = selectedQop
+    ? md5Hex(ha1 + ':' + params.nonce + ':' + nc + ':' + cnonce + ':' + selectedQop + ':' + ha2)
+    : md5Hex(ha1 + ':' + params.nonce + ':' + ha2);
+
+  const parts = [
+    'username="' + username + '"',
+    'realm="' + params.realm + '"',
+    'nonce="' + params.nonce + '"',
+    'uri="' + uri + '"',
+    'response="' + responseDigest + '"',
+  ];
+  if (params.algorithm) parts.push('algorithm=' + params.algorithm);
+  if (params.opaque) parts.push('opaque="' + params.opaque + '"');
+  if (selectedQop) {
+    parts.push('qop=' + selectedQop);
+    parts.push('nc=' + nc);
+    parts.push('cnonce="' + cnonce + '"');
+  }
+  return 'Digest ' + parts.join(', ');
+}
 
 function sendTcp(host, port, buffer) {
   return new Promise((resolve, reject) => {
@@ -1603,16 +1656,17 @@ function sendTcp(host, port, buffer) {
   });
 }
 
-function postRtXml(rawTargetIp, xmlPayload) {
+function postRtXmlSingle(host, port, xmlPayload, authHeader) {
   return new Promise((resolve, reject) => {
-    const cleaned = String(rawTargetIp || DEFAULT_RT_IP)
-      .trim()
-      .replace(/^https?:\\/\\//i, '')
-      .replace(/\\/.*$/, '');
-    const colonIdx = cleaned.lastIndexOf(':');
-    const host = colonIdx > 0 ? cleaned.slice(0, colonIdx).trim() : cleaned;
-    const port = colonIdx > 0 ? Number(cleaned.slice(colonIdx + 1)) || 80 : 80;
     const payloadBuffer = Buffer.from(String(xmlPayload || ''), 'utf-8');
+    const headers = {
+      'Content-Type': 'text/xml; charset=utf-8',
+      'Content-Length': payloadBuffer.length,
+      Connection: 'close',
+    };
+    if (authHeader) {
+      headers.Authorization = authHeader;
+    }
 
     const req = http.request(
       {
@@ -1620,19 +1674,17 @@ function postRtXml(rawTargetIp, xmlPayload) {
         port,
         path: '/xml/printer.htm',
         method: 'POST',
-        headers: {
-          'Content-Type': 'text/xml; charset=utf-8',
-          'Content-Length': payloadBuffer.length,
-          Connection: 'close',
-        },
+        headers,
       },
       (resp) => {
         const chunks = [];
         resp.on('data', (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
         resp.on('end', () => {
+          const rawAuth = resp.headers['www-authenticate'];
           resolve({
             statusCode: resp.statusCode || 200,
             body: Buffer.concat(chunks).toString('utf-8'),
+            wwwAuthenticate: Array.isArray(rawAuth) ? rawAuth[0] : rawAuth,
             host,
             port,
           });
@@ -1648,10 +1700,37 @@ function postRtXml(rawTargetIp, xmlPayload) {
   });
 }
 
+async function postRtXml(rawTargetIp, xmlPayload, username, password) {
+  const cleaned = String(rawTargetIp || DEFAULT_RT_IP)
+    .trim()
+    .replace(/^https?:\\/\\//i, '')
+    .replace(/\\/.*$/, '');
+  const colonIdx = cleaned.lastIndexOf(':');
+  const host = colonIdx > 0 ? cleaned.slice(0, colonIdx).trim() : cleaned;
+  const port = colonIdx > 0 ? Number(cleaned.slice(colonIdx + 1)) || 80 : 80;
+
+  const firstRes = await postRtXmlSingle(host, port, xmlPayload, undefined);
+  const user = String(username || '').trim();
+  const pass = String(password || '');
+  if (firstRes.statusCode !== 401 || (!user && !pass)) {
+    return firstRes;
+  }
+
+  const challenge = firstRes.wwwAuthenticate || '';
+  let authHeader = null;
+  if (/^Digest\\s+/i.test(challenge)) {
+    authHeader = buildDigestHeader('POST', '/xml/printer.htm', user, pass, challenge);
+  }
+  if (!authHeader) {
+    authHeader = 'Basic ' + Buffer.from(user + ':' + pass, 'utf-8').toString('base64');
+  }
+  return postRtXmlSingle(host, port, xmlPayload, authHeader);
+}
+
 const server = http.createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS, GET');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   res.setHeader('Access-Control-Allow-Private-Network', 'true');
 
   if (req.method === 'OPTIONS') {
@@ -1665,6 +1744,7 @@ const server = http.createServer(async (req, res) => {
     res.end(
       JSON.stringify({
         ok: true,
+        bridgeVersion: 2,
         target: DEFAULT_IP + ':' + DEFAULT_PORT,
         rtTarget: 'http://' + DEFAULT_RT_IP + '/xml/printer.htm',
       })
@@ -1688,16 +1768,20 @@ const server = http.createServer(async (req, res) => {
 
     if (urlPath === '/custom-rt') {
       const xmlPayload = String(data.xmlPayload || '');
+      const username = typeof data.username === 'string' ? data.username.trim() : '';
+      const password = typeof data.password === 'string' ? data.password : '';
       if (!xmlPayload.trim()) {
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: 'xmlPayload mancante' }));
         return;
       }
-      const rtRes = await postRtXml(data.ipAddress || DEFAULT_RT_IP, xmlPayload);
+      const rtRes = await postRtXml(data.ipAddress || DEFAULT_RT_IP, xmlPayload, username, password);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
           ok: rtRes.statusCode >= 200 && rtRes.statusCode < 300,
+          bridgeVersion: 2,
+          authAttempted: Boolean(username || password),
           statusCode: rtRes.statusCode,
           body: rtRes.body,
         })
@@ -1810,12 +1894,17 @@ while ($listener.IsListening) {
       $targetIp = if ($data.ipAddress) { [string]$data.ipAddress } else { $defaultRtIp }
       $targetIp = ($targetIp -replace '^https?://', '' -replace '/.*$', '').Trim()
       $xml = [string]$data.xmlPayload
+      $rtUser = if ($data.username) { ([string]$data.username).Trim() } else { '' }
+      $rtPass = if ($data.password) { [string]$data.password } else { '' }
       $rtUrl = 'http://' + $targetIp + '/xml/printer.htm'
       $webReq = [System.Net.HttpWebRequest]::Create($rtUrl)
       $webReq.Method = 'POST'
       $webReq.ContentType = 'text/xml; charset=utf-8'
       $webReq.Timeout = 9000
       $webReq.KeepAlive = $false
+      if ($rtUser -or $rtPass) {
+        $webReq.Credentials = New-Object System.Net.NetworkCredential($rtUser, $rtPass)
+      }
       $xmlBytes = [System.Text.Encoding]::UTF8.GetBytes($xml)
       $webReq.ContentLength = $xmlBytes.Length
       $reqStream = $webReq.GetRequestStream()
@@ -1843,7 +1932,7 @@ while ($listener.IsListening) {
         }
       }
       if ($null -eq $rtBody) { $rtBody = '' }
-      $out = @{ ok = ($statusCode -ge 200 -and $statusCode -lt 300); statusCode = $statusCode; body = $rtBody } | ConvertTo-Json -Compress
+      $out = @{ ok = ($statusCode -ge 200 -and $statusCode -lt 300); bridgeVersion = 2; authAttempted = [bool]($rtUser -or $rtPass); statusCode = $statusCode; body = $rtBody } | ConvertTo-Json -Compress
       $buf = [System.Text.Encoding]::UTF8.GetBytes($out)
       $res.ContentType = 'application/json; charset=utf-8'
       $res.StatusCode = 200
