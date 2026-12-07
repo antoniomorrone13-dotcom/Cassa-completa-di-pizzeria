@@ -25,6 +25,7 @@ import {
   Search,
   ShoppingBag,
   Trash2,
+  Users,
   Utensils,
   X,
 } from 'lucide-react';
@@ -159,9 +160,14 @@ import {
 import { playScanBeep, playSoftCassaBeep } from '../utils/posSound';
 import { ScaleBarcodeMatch, parseScaleReceiptBarcode } from '../utils/scaleBarcode';
 
+type StationId = 1 | 2;
+
 const STORAGE_KEYS = {
   cart: 'fornobanco_cart_v1',
   discount: 'fornobanco_discount_v1',
+  cart2: 'fornobanco_cart2_v1',
+  discount2: 'fornobanco_discount2_v1',
+  dualMode: 'fornobanco_dual_operator_v1',
   settings: 'fornobanco_settings_v1',
 };
 
@@ -238,6 +244,7 @@ export function PuntoCassaApp({
   const [isMovementModalOpen, setIsMovementModalOpen] =
     useState<boolean>(false);
   const [isVoidModalOpen, setIsVoidModalOpen] = useState<boolean>(false);
+  const [voidModalStation, setVoidModalStation] = useState<StationId>(1);
   const [unsentZSlipPayload, setUnsentZSlipPayload] =
     useState<UnsentZSlipPayload | null>(null);
   const [epsonSettings, setEpsonSettings] = useState<EpsonFiscalSettings>(() =>
@@ -252,6 +259,7 @@ export function PuntoCassaApp({
   );
   const [invoiceFlowMethod, setInvoiceFlowMethod] =
     useState<PaymentMethod | null>(null);
+  const [invoiceFlowStation, setInvoiceFlowStation] = useState<StationId>(1);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
 
   useEffect(() => {
@@ -317,15 +325,32 @@ export function PuntoCassaApp({
   const [products, setProducts] = useState<Product[]>([]);
   const [receipts, setReceipts] = useState<Receipt[]>([]);
 
+  const [isDualOperatorMode, setIsDualOperatorMode] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.dualMode);
+      return raw === null ? true : raw === '1';
+    } catch {
+      return true;
+    }
+  });
+  const [activeCatalogStation, setActiveCatalogStation] = useState<StationId>(1);
+
   const [cart, setCart] = useState<CartItem[]>(() =>
     loadArrayFromStorage<CartItem>(STORAGE_KEYS.cart, []).map((item) => ({
       ...item,
       notes: Array.isArray(item.notes) ? item.notes : [],
     }))
   );
-  const [discount, setDiscount] = useState<DiscountConfig | null>(() => {
+  const [cart2, setCart2] = useState<CartItem[]>(() =>
+    loadArrayFromStorage<CartItem>(STORAGE_KEYS.cart2, []).map((item) => ({
+      ...item,
+      notes: Array.isArray(item.notes) ? item.notes : [],
+    }))
+  );
+
+  const parseDiscountStorage = (key: string): DiscountConfig | null => {
     try {
-      const raw = localStorage.getItem(STORAGE_KEYS.discount);
+      const raw = localStorage.getItem(key);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       if (
@@ -340,7 +365,14 @@ export function PuntoCassaApp({
     } catch {
       return null;
     }
-  });
+  };
+
+  const [discount, setDiscount] = useState<DiscountConfig | null>(() =>
+    parseDiscountStorage(STORAGE_KEYS.discount)
+  );
+  const [discount2, setDiscount2] = useState<DiscountConfig | null>(() =>
+    parseDiscountStorage(STORAGE_KEYS.discount2)
+  );
   const [storeSettings, setStoreSettings] = useState<StoreSettings>(() => {
     const saved = loadObjectFromStorage<Partial<StoreSettings>>(
       STORAGE_KEYS.settings,
@@ -419,8 +451,24 @@ export function PuntoCassaApp({
   }, [cart]);
 
   useEffect(() => {
+    safeSaveToStorage(STORAGE_KEYS.cart2, cart2);
+  }, [cart2]);
+
+  useEffect(() => {
     safeSaveToStorage(STORAGE_KEYS.discount, discount);
   }, [discount]);
+
+  useEffect(() => {
+    safeSaveToStorage(STORAGE_KEYS.discount2, discount2);
+  }, [discount2]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.dualMode, isDualOperatorMode ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [isDualOperatorMode]);
 
   useEffect(() => {
     safeSaveToStorage(STORAGE_KEYS.settings, storeSettings);
@@ -431,17 +479,26 @@ export function PuntoCassaApp({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [mobileCartOpen, setMobileCartOpen] = useState<boolean>(false);
+  const [printPreviewStation, setPrintPreviewStation] = useState<StationId>(1);
 
   // Modals state
   const [weighingProduct, setWeighingProduct] = useState<Product | null>(null);
+  const [weighingStation, setWeighingStation] = useState<StationId>(1);
   const [editingWeightLineId, setEditingWeightLineId] = useState<string | null>(null);
   const [noteEditingItem, setNoteEditingItem] = useState<CartItem | null>(null);
+  const [noteEditingStation, setNoteEditingStation] = useState<StationId>(1);
   const [isDiscountOpen, setIsDiscountOpen] = useState<boolean>(false);
+  const [discountStation, setDiscountStation] = useState<StationId>(1);
   const [isPaymentMethodOpen, setIsPaymentMethodOpen] = useState<boolean>(false);
+  const [paymentMethodStation, setPaymentMethodStation] = useState<StationId>(1);
   const [isCashOpen, setIsCashOpen] = useState<boolean>(false);
+  const [cashOpenStation, setCashOpenStation] = useState<StationId>(1);
   const [isComandaOpen, setIsComandaOpen] = useState<boolean>(false);
-  const [comandaPrinting, setComandaPrinting] = useState<boolean>(false);
+  const [comandaModalStation, setComandaModalStation] = useState<StationId>(1);
+  const [comandaPrintingStation, setComandaPrintingStation] =
+    useState<StationId | null>(null);
   const [comandaToast, setComandaToast] = useState<{
+    station?: StationId;
     ok: boolean;
     text: string;
   } | null>(null);
@@ -466,36 +523,84 @@ export function PuntoCassaApp({
     null
   );
   const [pendingMultiplier, setPendingMultiplier] = useState<number | null>(null);
-  const [multiplyModalMultiplier, setMultiplyModalMultiplier] = useState<number | null>(
-    null
-  );
+  const [pendingMultiplier2, setPendingMultiplier2] = useState<number | null>(null);
+  const [multiplyModalTarget, setMultiplyModalTarget] = useState<{
+    station: StationId;
+    multiplier: number;
+  } | null>(null);
   const [pendingDispatchJob, setPendingDispatchJob] =
     useState<PendingDispatchJob | null>(null);
+  const [pendingDispatchStation, setPendingDispatchStation] = useState<StationId>(1);
   const [activeReceiptModal, setActiveReceiptModal] = useState<{
     receipt: Receipt;
     justCompleted: boolean;
   } | null>(null);
-  const [loadedComandeMeta, setLoadedComandeMeta] = useState<
-    Record<
-      string,
-      Pick<
-        LoadedComanda,
-        | 'orderId'
-        | 'orderNumber'
-        | 'tableNumber'
-        | 'deliveryMode'
-        | 'pickupDate'
-        | 'pickupTime'
-        | 'customerName'
-        | 'total'
-      >
+  type LoadedComandaMetaMap = Record<
+    string,
+    Pick<
+      LoadedComanda,
+      | 'orderId'
+      | 'orderNumber'
+      | 'tableNumber'
+      | 'deliveryMode'
+      | 'pickupDate'
+      | 'pickupTime'
+      | 'customerName'
+      | 'total'
     >
-  >({});
+  >;
+  const [loadedComandeMeta, setLoadedComandeMeta] = useState<LoadedComandaMetaMap>(
+    {}
+  );
+  const [loadedComandeMeta2, setLoadedComandeMeta2] = useState<LoadedComandaMetaMap>(
+    {}
+  );
 
   const cartRef = useRef<CartItem[]>(cart);
   useEffect(() => {
     cartRef.current = cart;
   }, [cart]);
+  const cart2Ref = useRef<CartItem[]>(cart2);
+  useEffect(() => {
+    cart2Ref.current = cart2;
+  }, [cart2]);
+  const activeCatalogStationRef = useRef<StationId>(activeCatalogStation);
+  useEffect(() => {
+    activeCatalogStationRef.current = activeCatalogStation;
+  }, [activeCatalogStation]);
+
+  const setStationCart = useCallback(
+    (station: StationId, updater: React.SetStateAction<CartItem[]>) => {
+      if (station === 1) {
+        setCart(updater);
+      } else {
+        setCart2(updater);
+      }
+    },
+    []
+  );
+
+  const setStationDiscount = useCallback(
+    (station: StationId, value: DiscountConfig | null) => {
+      if (station === 1) {
+        setDiscount(value);
+      } else {
+        setDiscount2(value);
+      }
+    },
+    []
+  );
+
+  const setStationComandeMeta = useCallback(
+    (station: StationId, updater: React.SetStateAction<LoadedComandaMetaMap>) => {
+      if (station === 1) {
+        setLoadedComandeMeta(updater);
+      } else {
+        setLoadedComandeMeta2(updater);
+      }
+    },
+    []
+  );
 
   const consumedComandaIdsRef = useRef<Set<string>>(new Set());
 
@@ -791,7 +896,7 @@ export function PuntoCassaApp({
       pendingRegisterBarcode ||
       quickEditingProduct ||
       isCreateProductOpen ||
-      multiplyModalMultiplier !== null ||
+      multiplyModalTarget !== null ||
       pendingDispatchJob ||
       activeReceiptModal ||
       isOverdueClosureNeeded ||
@@ -899,24 +1004,35 @@ export function PuntoCassaApp({
     [cart, discount, storeSettings.vatMode, storeSettings.ventilationPurchases]
   );
 
-  const activeLoadedComande = useMemo(() => {
-    const entries = Object.values(loadedComandeMeta) as Array<
-      Pick<
-        LoadedComanda,
-        | 'orderId'
-        | 'orderNumber'
-        | 'tableNumber'
-        | 'deliveryMode'
-        | 'pickupDate'
-        | 'pickupTime'
-        | 'customerName'
-        | 'total'
-      >
-    >;
+  const totals2 = useMemo(
+    () =>
+      calculateReceiptTotals(
+        cart2,
+        discount2,
+        storeSettings.vatMode,
+        storeSettings.ventilationPurchases
+      ),
+    [cart2, discount2, storeSettings.vatMode, storeSettings.ventilationPurchases]
+  );
+
+  const computeLoadedComande = (
+    metaMap: LoadedComandaMetaMap,
+    stationCart: CartItem[]
+  ) => {
+    const entries = Object.values(metaMap);
     return entries.filter((meta) =>
-      cart.some((item) => item.lineId.startsWith(`cmd-${meta.orderId}-`))
+      stationCart.some((item) => item.lineId.startsWith(`cmd-${meta.orderId}-`))
     );
-  }, [loadedComandeMeta, cart]);
+  };
+
+  const activeLoadedComande = useMemo(
+    () => computeLoadedComande(loadedComandeMeta, cart),
+    [loadedComandeMeta, cart]
+  );
+  const activeLoadedComande2 = useMemo(
+    () => computeLoadedComande(loadedComandeMeta2, cart2),
+    [loadedComandeMeta2, cart2]
+  );
 
   const primaryComandaMeta = activeLoadedComande[0];
   const resolvedComandaOrderNumber =
@@ -929,13 +1045,31 @@ export function PuntoCassaApp({
     totals.subtotalGross
   );
 
+  const primaryComandaMeta2 = activeLoadedComande2[0];
+  const station2ProgressivePreview =
+    nextProgressiveNumber + (cart.length > 0 ? 1 : 0);
+  const resolvedComandaOrderNumber2 =
+    primaryComandaMeta2?.orderNumber ||
+    String(station2ProgressivePreview).padStart(3, '0');
+  const resolvedComandaTotal2 = primaryComandaMeta2?.total ?? totals2.totalGross;
+  const resolvedComandaBarcode2 = getOrderBarcodeValue(
+    resolvedComandaOrderNumber2,
+    resolvedComandaTotal2,
+    totals2.subtotalGross
+  );
+
   const dispatchClosedComandaPrint = useCallback(
-    async (payload: ComandaPrintPayload, insertedMessage: string) => {
+    async (
+      payload: ComandaPrintPayload,
+      insertedMessage: string,
+      targetStation: StationId = 1
+    ) => {
       const printer =
         storeSettings.connections?.comandaPrinter ||
         DEFAULT_HARDWARE_CONNECTIONS.comandaPrinter;
 
       if (!printer?.enabled || printer.protocol === 'system-print') {
+        setComandaModalStation(targetStation);
         setComandaModalPayload(payload);
         setComandaModalInitialFeedback({
           ok: true,
@@ -944,17 +1078,18 @@ export function PuntoCassaApp({
         });
         setComandaModalAutoSystemPrint(true);
         setIsComandaOpen(true);
-        setComandaToast({ ok: true, text: insertedMessage });
+        setComandaToast({ station: targetStation, ok: true, text: insertedMessage });
         return;
       }
 
-      setComandaPrinting(true);
+      setComandaPrintingStation(targetStation);
       setComandaToast({
+        station: targetStation,
         ok: true,
         text: `${insertedMessage} · Invio stampa comanda...`,
       });
       const res = await sendComandaToPrinter(printer, payload);
-      setComandaPrinting(false);
+      setComandaPrintingStation(null);
 
       if (res.ok) {
         if (res.rawBtIntentLaunched) {
@@ -963,6 +1098,7 @@ export function PuntoCassaApp({
             const target = `${printer.ipAddress || '192.168.16.95'}:${
               printer.port || 9100
             }`;
+            setComandaModalStation(targetStation);
             setComandaModalPayload(payload);
             setComandaModalAutoSystemPrint(false);
             setComandaModalInitialFeedback({
@@ -972,6 +1108,7 @@ export function PuntoCassaApp({
             });
             setIsComandaOpen(true);
             setComandaToast({
+              station: targetStation,
               ok: false,
               text: `${insertedMessage} · Completa stampa comanda`,
             });
@@ -979,12 +1116,14 @@ export function PuntoCassaApp({
           }
         }
         setComandaToast({
+          station: targetStation,
           ok: true,
           text: `${insertedMessage} · ${res.message}`,
         });
         return;
       }
 
+      setComandaModalStation(targetStation);
       setComandaModalPayload(payload);
       setComandaModalAutoSystemPrint(false);
       setComandaModalInitialFeedback({
@@ -998,6 +1137,7 @@ export function PuntoCassaApp({
       });
       setIsComandaOpen(true);
       setComandaToast({
+        station: targetStation,
         ok: false,
         text: `${insertedMessage} · ${res.message}`,
       });
@@ -1023,6 +1163,7 @@ export function PuntoCassaApp({
     }
     consumedComandaIdsRef.current.add(targetOrder.id);
 
+    const targetStation = activeCatalogStationRef.current;
     const comanda = convertOrderReceiptToLoadedComanda(targetOrder, products);
     if (comanda.items.length > 0) {
       const stamp = Date.now();
@@ -1038,13 +1179,13 @@ export function PuntoCassaApp({
         notes: ci.notes,
       }));
 
-      setCart((prev) => {
+      setStationCart(targetStation, (prev) => {
         if (prev.some((item) => item.lineId.startsWith(`cmd-${comanda.orderId}-`))) {
           return prev;
         }
         return [...prev, ...newLines];
       });
-      setLoadedComandeMeta((prev) => ({
+      setStationComandeMeta(targetStation, (prev) => ({
         ...prev,
         [comanda.orderId]: {
           orderId: comanda.orderId,
@@ -1060,7 +1201,7 @@ export function PuntoCassaApp({
       setActiveTab('cassa');
       setCheckoutError(null);
 
-      const insertedMsg = `Comanda #${comanda.orderNumber} inserita nello scontrino`;
+      const insertedMsg = `Comanda #${comanda.orderNumber} inserita nello Scontrino ${targetStation}`;
       if (typeof window !== 'undefined' && window.innerWidth < 768) {
         setMobileCartOpen(true);
       }
@@ -1077,7 +1218,8 @@ export function PuntoCassaApp({
         void dispatchClosedComandaPrint(
           {
             items: newLines,
-            progressiveNumber: nextProgressiveNumber,
+            progressiveNumber:
+              targetStation === 1 ? nextProgressiveNumber : station2ProgressivePreview,
             storeSettings,
             orderNumber: comanda.orderNumber,
             deliveryMode: comanda.deliveryMode,
@@ -1093,10 +1235,11 @@ export function PuntoCassaApp({
               orderSubtotal
             ),
           },
-          insertedMsg
+          insertedMsg,
+          targetStation
         );
       } else {
-        setComandaToast({ ok: true, text: insertedMsg });
+        setComandaToast({ station: targetStation, ok: true, text: insertedMsg });
       }
     }
 
@@ -1106,8 +1249,11 @@ export function PuntoCassaApp({
     products,
     onConsumePendingComanda,
     nextProgressiveNumber,
+    station2ProgressivePreview,
     storeSettings,
     dispatchClosedComandaPrint,
+    setStationCart,
+    setStationComandeMeta,
   ]);
 
   const addPieceLineToCart = (
@@ -1116,9 +1262,10 @@ export function PuntoCassaApp({
     category: Category,
     unitPrice: number,
     vatRate: VatRate,
-    qtyToAdd: number
+    qtyToAdd: number,
+    station: StationId = activeCatalogStationRef.current
   ) => {
-    setCart((prev) => {
+    setStationCart(station, (prev) => {
       const existingIndex = prev.findIndex(
         (item) =>
           item.unit === 'pz' &&
@@ -1152,12 +1299,16 @@ export function PuntoCassaApp({
   };
 
   // Multiply a stored product by a user-entered number from keypad
-  const handleMultiplyStoredProduct = (product: Product, multiplier: number) => {
+  const handleMultiplyStoredProduct = (
+    product: Product,
+    multiplier: number,
+    station: StationId = activeCatalogStationRef.current
+  ) => {
     const safeMultiplier = multiplier > 0 ? multiplier : 1;
 
     if (product.unit === 'kg') {
       const grams = Math.max(1, Math.round(safeMultiplier * 1000));
-      setCart((prev) => [
+      setStationCart(station, (prev) => [
         ...prev,
         {
           lineId: `${product.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1181,7 +1332,8 @@ export function PuntoCassaApp({
         product.category,
         product.price,
         product.vatRate,
-        safeMultiplier
+        safeMultiplier,
+        station
       );
     } else {
       const label = `${product.name} (${safeMultiplier.toLocaleString('it-IT')} ×)`;
@@ -1192,26 +1344,33 @@ export function PuntoCassaApp({
         product.category,
         totalUnit,
         product.vatRate,
-        1
+        1,
+        station
       );
     }
   };
 
   // Add product click handler
-  const handleProductClick = (product: Product) => {
+  const handleProductClick = (
+    product: Product,
+    station: StationId = activeCatalogStationRef.current
+  ) => {
     if (!activeCashSession) {
       setIsOpeningModalRequested(true);
       return;
     }
 
-    if (pendingMultiplier !== null) {
-      handleMultiplyStoredProduct(product, pendingMultiplier);
-      setPendingMultiplier(null);
+    const stationPendingMult = station === 1 ? pendingMultiplier : pendingMultiplier2;
+    if (stationPendingMult !== null) {
+      handleMultiplyStoredProduct(product, stationPendingMult, station);
+      if (station === 1) setPendingMultiplier(null);
+      else setPendingMultiplier2(null);
       return;
     }
 
     if (product.unit === 'kg') {
       setEditingWeightLineId(null);
+      setWeighingStation(station);
       setWeighingProduct(product);
       return;
     }
@@ -1223,7 +1382,8 @@ export function PuntoCassaApp({
       product.category,
       product.price,
       product.vatRate,
-      1
+      1,
+      station
     );
   };
 
@@ -1267,7 +1427,7 @@ export function PuntoCassaApp({
     if (!weighingProduct) return;
 
     if (editingWeightLineId) {
-      setCart((prev) =>
+      setStationCart(weighingStation, (prev) =>
         prev.map((item) =>
           item.lineId === editingWeightLineId
             ? { ...item, quantityOrGrams: grams }
@@ -1275,7 +1435,7 @@ export function PuntoCassaApp({
         )
       );
     } else {
-      setCart((prev) => [
+      setStationCart(weighingStation, (prev) => [
         ...prev,
         {
           lineId: `${weighingProduct.id}-${Date.now()}-${Math.random()
@@ -1297,7 +1457,7 @@ export function PuntoCassaApp({
     setEditingWeightLineId(null);
   };
 
-  const handleEditCartLineWeight = (item: CartItem) => {
+  const handleEditCartLineWeight = (item: CartItem, station: StationId = 1) => {
     const product = products.find((p) => p.id === item.productId) || {
       id: item.productId,
       name: item.name,
@@ -1308,11 +1468,16 @@ export function PuntoCassaApp({
       active: true,
     };
     setEditingWeightLineId(item.lineId);
+    setWeighingStation(station);
     setWeighingProduct(product);
   };
 
-  const handleAdjustPieceQty = (lineId: string, delta: number) => {
-    setCart((prev) =>
+  const handleAdjustPieceQty = (
+    lineId: string,
+    delta: number,
+    station: StationId = 1
+  ) => {
+    setStationCart(station, (prev) =>
       prev
         .map((item) =>
           item.lineId === lineId
@@ -1323,37 +1488,40 @@ export function PuntoCassaApp({
     );
   };
 
-  const handleRemoveLine = (lineId: string) => {
-    setCart((prev) => prev.filter((item) => item.lineId !== lineId));
+  const handleRemoveLine = (lineId: string, station: StationId = 1) => {
+    setStationCart(station, (prev) => prev.filter((item) => item.lineId !== lineId));
   };
 
   const handleSaveNotes = (lineId: string, notes: string[]) => {
-    setCart((prev) =>
+    setStationCart(noteEditingStation, (prev) =>
       prev.map((item) => (item.lineId === lineId ? { ...item, notes } : item))
     );
     setNoteEditingItem(null);
   };
 
-  const handleClearCart = () => {
-    setCart([]);
-    setDiscount(null);
-    setLoadedComandeMeta({});
+  const handleClearCart = (station: StationId = 1) => {
+    setStationCart(station, []);
+    setStationDiscount(station, null);
+    setStationComandeMeta(station, {});
   };
 
-  const handleAddCustomPriceItem = (payload: {
-    name: string;
-    category: Category;
-    price: number;
-    vatRate: VatRate;
-    quantity: number;
-  }) => {
+  const handleAddCustomPriceItem = (
+    payload: {
+      name: string;
+      category: Category;
+      price: number;
+      vatRate: VatRate;
+      quantity: number;
+    },
+    station: StationId = activeCatalogStationRef.current
+  ) => {
     if (!activeCashSession) {
       setIsCustomPriceOpen(false);
       setIsOpeningModalRequested(true);
       return;
     }
     const customProductId = `custom-${payload.category}-${payload.vatRate}`;
-    setCart((prev) => {
+    setStationCart(station, (prev) => {
       const existingIndex = prev.findIndex(
         (item) =>
           item.unit === 'pz' &&
@@ -1398,12 +1566,25 @@ export function PuntoCassaApp({
     return () => window.clearTimeout(timer);
   }, [comandaToast]);
 
-  const handleDirectComandaPrint = async () => {
-    if (cart.length === 0 || comandaPrinting) return;
+  const handleDirectComandaPrint = async (station: StationId = 1) => {
+    const targetCart = station === 1 ? cart : cart2;
+    const targetTotals = station === 1 ? totals : totals2;
+    const targetMeta = station === 1 ? primaryComandaMeta : primaryComandaMeta2;
+    const targetOrderNum =
+      station === 1 ? resolvedComandaOrderNumber : resolvedComandaOrderNumber2;
+    const targetOrderTotal =
+      station === 1 ? resolvedComandaTotal : resolvedComandaTotal2;
+    const targetBarcode =
+      station === 1 ? resolvedComandaBarcode : resolvedComandaBarcode2;
+    const targetProg =
+      station === 1 ? nextProgressiveNumber : station2ProgressivePreview;
+
+    if (targetCart.length === 0 || comandaPrintingStation !== null) return;
     const printer = activeConnections.comandaPrinter;
 
     // If printer is not configured or uses OS print dialog, open the slip modal directly.
     if (!printer?.enabled || printer.protocol === 'system-print') {
+      setComandaModalStation(station);
       setComandaModalPayload(null);
       setComandaModalAutoSystemPrint(false);
       setComandaModalInitialFeedback(null);
@@ -1411,29 +1592,30 @@ export function PuntoCassaApp({
       return;
     }
 
-    setComandaPrinting(true);
+    setComandaPrintingStation(station);
     setComandaToast(null);
     const res = await sendComandaToPrinter(printer, {
-      items: cart,
-      progressiveNumber: nextProgressiveNumber,
+      items: targetCart,
+      progressiveNumber: targetProg,
       storeSettings,
-      orderNumber: resolvedComandaOrderNumber,
-      deliveryMode: primaryComandaMeta?.deliveryMode,
-      tableNumber: primaryComandaMeta?.tableNumber,
-      pickupDate: primaryComandaMeta?.pickupDate,
-      pickupTime: primaryComandaMeta?.pickupTime,
-      customerName: primaryComandaMeta?.customerName,
-      totalAmount: resolvedComandaTotal,
-      subtotalAmount: totals.subtotalGross,
-      barcodeValue: resolvedComandaBarcode,
+      orderNumber: targetOrderNum,
+      deliveryMode: targetMeta?.deliveryMode,
+      tableNumber: targetMeta?.tableNumber,
+      pickupDate: targetMeta?.pickupDate,
+      pickupTime: targetMeta?.pickupTime,
+      customerName: targetMeta?.customerName,
+      totalAmount: targetOrderTotal,
+      subtotalAmount: targetTotals.subtotalGross,
+      barcodeValue: targetBarcode,
     });
-    setComandaPrinting(false);
+    setComandaPrintingStation(null);
 
     if (res.ok) {
       if (res.rawBtIntentLaunched) {
         const switched = await verifyRawBtSwitch(700);
         if (!switched) {
           const target = `${printer.ipAddress || '192.168.16.95'}:${printer.port || 9100}`;
+          setComandaModalStation(station);
           setComandaModalInitialFeedback({
             ok: false,
             text: `LAN diretta non raggiungibile e app RawBT non avviata automaticamente su questo dispositivo. Installa RawBT (impostato su ${target}) oppure usa "Stampa Sistema" qui sotto.`,
@@ -1443,10 +1625,11 @@ export function PuntoCassaApp({
           return;
         }
       }
-      setComandaToast({ ok: true, text: res.message });
+      setComandaToast({ station, ok: true, text: res.message });
       return;
     }
 
+    setComandaModalStation(station);
     setComandaModalPayload(null);
     setComandaModalAutoSystemPrint(false);
     setComandaModalInitialFeedback({
@@ -1457,13 +1640,19 @@ export function PuntoCassaApp({
     setIsComandaOpen(true);
   };
 
-  const handlePrintActiveReceipt = () => {
-    if (cart.length === 0) return;
-    try {
-      window.print();
-    } catch {
-      // Ignore blocked print inside restricted iframe
-    }
+  const handlePrintActiveReceipt = (station: StationId = 1) => {
+    const targetCart = station === 1 ? cart : cart2;
+    if (targetCart.length === 0) return;
+    setPrintPreviewStation(station);
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        try {
+          window.print();
+        } catch {
+          // Ignore blocked print inside restricted iframe
+        }
+      });
+    });
   };
 
   const handleOpenCashSession = async (fondoIniziale: number) => {
@@ -1692,6 +1881,7 @@ export function PuntoCassaApp({
   );
 
   const commitCompletedReceipt = async (completedReceipt: Receipt) => {
+    const targetStation = pendingDispatchStation;
     setSessionActionPending(true);
     setSupabaseError(null);
     setCheckoutError(null);
@@ -1701,9 +1891,9 @@ export function PuntoCassaApp({
         knownProductIds,
         activeCashSession?.session.id ?? null
       );
-      setCart([]);
-      setDiscount(null);
-      setLoadedComandeMeta({});
+      setStationCart(targetStation, []);
+      setStationDiscount(targetStation, null);
+      setStationComandeMeta(targetStation, {});
       setIsCashOpen(false);
       setMobileCartOpen(false);
       setPendingDispatchJob(null);
@@ -1751,9 +1941,12 @@ export function PuntoCassaApp({
     paymentMethod: PaymentMethod,
     cashReceived?: number,
     changeGiven?: number,
-    codiceLotteria?: string
+    codiceLotteria?: string,
+    station: StationId = paymentMethodStation
   ) => {
-    if (cart.length === 0) return;
+    const stationCart = station === 1 ? cart : cart2;
+    const stationTotals = station === 1 ? totals : totals2;
+    if (stationCart.length === 0) return;
 
     if (!activeCashSession) {
       setIsCashOpen(false);
@@ -1765,7 +1958,7 @@ export function PuntoCassaApp({
 
     // Mandatory fiscal rule: lottery code only allowed on electronic payments > 0.00 EUR
     const normalizedLottery =
-      paymentMethod !== 'Contanti' && totals.totalGross > 0 && codiceLotteria
+      paymentMethod !== 'Contanti' && stationTotals.totalGross > 0 && codiceLotteria
         ? codiceLotteria.trim().toUpperCase()
         : undefined;
 
@@ -1773,13 +1966,13 @@ export function PuntoCassaApp({
       id: `rec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       progressiveNumber: nextProgressiveNumber,
       timestamp: new Date().toISOString(),
-      items: cart,
-      subtotalGross: totals.subtotalGross,
-      discountAmount: totals.discountAmount,
-      discountLabel: totals.discountLabel,
-      totalGross: totals.totalGross,
+      items: stationCart,
+      subtotalGross: stationTotals.subtotalGross,
+      discountAmount: stationTotals.discountAmount,
+      discountLabel: stationTotals.discountLabel,
+      totalGross: stationTotals.totalGross,
       vatMode: storeSettings.vatMode,
-      vatBreakdown: totals.vatBreakdown,
+      vatBreakdown: stationTotals.vatBreakdown,
       paymentMethod,
       cashReceived,
       changeGiven,
@@ -1789,6 +1982,7 @@ export function PuntoCassaApp({
     };
 
     setIsCashOpen(false);
+    setPendingDispatchStation(station);
     setPendingDispatchJob({
       paymentMethod,
       receiptDraft: newReceipt,
@@ -1809,6 +2003,9 @@ export function PuntoCassaApp({
       return;
     }
 
+    const targetStation = invoiceFlowStation;
+    const stationTotals = targetStation === 1 ? totals : totals2;
+
     setSessionActionPending(true);
     setSupabaseError(null);
     setCheckoutError(null);
@@ -1823,12 +2020,12 @@ export function PuntoCassaApp({
         progressiveNumber: nextProgressiveNumber,
         timestamp: fattura.dataEmissione,
         items: fattura.items,
-        subtotalGross: totals.subtotalGross,
-        discountAmount: totals.discountAmount,
-        discountLabel: totals.discountLabel,
+        subtotalGross: stationTotals.subtotalGross,
+        discountAmount: stationTotals.discountAmount,
+        discountLabel: stationTotals.discountLabel,
         totalGross: fattura.totaleDocumento,
         vatMode: 'analitica',
-        vatBreakdown: fattura.vatBreakdown || totals.vatBreakdown,
+        vatBreakdown: fattura.vatBreakdown || stationTotals.vatBreakdown,
         paymentMethod: fattura.paymentMethod,
         documentType: 'fattura',
         fatturaCollegataId: fattura.id,
@@ -1863,9 +2060,9 @@ export function PuntoCassaApp({
           : ` · Promemoria RT non stampato (${nfRes.errorCode || 'rete'}).`;
       }
 
-      setCart([]);
-      setDiscount(null);
-      setLoadedComandeMeta({});
+      setStationCart(targetStation, []);
+      setStationDiscount(targetStation, null);
+      setStationComandeMeta(targetStation, {});
       setInvoiceFlowMethod(null);
       setMobileCartOpen(false);
       setActiveTab('fatture');
@@ -2096,83 +2293,91 @@ export function PuntoCassaApp({
   };
 
   const editingInitialGrams = editingWeightLineId
-    ? cart.find((i) => i.lineId === editingWeightLineId)?.quantityOrGrams
+    ? (weighingStation === 1 ? cart : cart2).find(
+        (i) => i.lineId === editingWeightLineId
+      )?.quantityOrGrams
     : undefined;
 
-  const applyScaleMatchToCart = useCallback((scaleMatch: ScaleBarcodeMatch): {
-    title: string;
-    subtitle: string;
-  } => {
-    const stamp = Date.now();
-    const rand = Math.random().toString(36).slice(2, 6);
+  const applyScaleMatchToCart = useCallback(
+    (
+      scaleMatch: ScaleBarcodeMatch,
+      station: StationId = activeCatalogStationRef.current
+    ): {
+      title: string;
+      subtitle: string;
+    } => {
+      const stamp = Date.now();
+      const rand = Math.random().toString(36).slice(2, 6);
 
-    if (scaleMatch.kind === 'plu_product') {
-      const prod = scaleMatch.product;
-      if (prod.unit === 'kg' && prod.price > 0) {
-        const grams = Math.max(
-          1,
-          Math.round((scaleMatch.amount / prod.price) * 1000)
-        );
-        const lineTotal = calculateLineTotal('kg', prod.price, grams);
-        setCart((prev) => [
+      if (scaleMatch.kind === 'plu_product') {
+        const prod = scaleMatch.product;
+        if (prod.unit === 'kg' && prod.price > 0) {
+          const grams = Math.max(
+            1,
+            Math.round((scaleMatch.amount / prod.price) * 1000)
+          );
+          const lineTotal = calculateLineTotal('kg', prod.price, grams);
+          setStationCart(station, (prev) => [
+            ...prev,
+            {
+              lineId: `scale-${scaleMatch.barcode}-${stamp}-${rand}`,
+              productId: prod.id,
+              name: prod.name,
+              category: prod.category,
+              unit: 'kg',
+              unitPrice: prod.price,
+              vatRate: prod.vatRate,
+              quantityOrGrams: grams,
+              notes: [`Bilancia ${scaleMatch.barcode}`],
+            },
+          ]);
+          return {
+            title: prod.name,
+            subtitle: `${formatWeightOrQty('kg', grams)} · ${formatCurrency(lineTotal)}`,
+          };
+        }
+
+        setStationCart(station, (prev) => [
           ...prev,
           {
             lineId: `scale-${scaleMatch.barcode}-${stamp}-${rand}`,
             productId: prod.id,
             name: prod.name,
             category: prod.category,
-            unit: 'kg',
-            unitPrice: prod.price,
+            unit: 'pz',
+            unitPrice: scaleMatch.amount,
             vatRate: prod.vatRate,
-            quantityOrGrams: grams,
+            quantityOrGrams: 1,
             notes: [`Bilancia ${scaleMatch.barcode}`],
           },
         ]);
         return {
           title: prod.name,
-          subtitle: `${formatWeightOrQty('kg', grams)} · ${formatCurrency(lineTotal)}`,
+          subtitle: `Aggiunto ${formatCurrency(scaleMatch.amount)} · Cod. ${scaleMatch.barcode}`,
         };
       }
 
-      setCart((prev) => [
+      setStationCart(station, (prev) => [
         ...prev,
         {
           lineId: `scale-${scaleMatch.barcode}-${stamp}-${rand}`,
-          productId: prod.id,
-          name: prod.name,
-          category: prod.category,
+          productId: `scale-receipt-${scaleMatch.barcode}`,
+          name: 'Scontrino Bilancia',
+          category: 'Pane e Lievitati',
           unit: 'pz',
           unitPrice: scaleMatch.amount,
-          vatRate: prod.vatRate,
+          vatRate: 4,
           quantityOrGrams: 1,
           notes: [`Bilancia ${scaleMatch.barcode}`],
         },
       ]);
       return {
-        title: prod.name,
+        title: 'Scontrino Bilancia',
         subtitle: `Aggiunto ${formatCurrency(scaleMatch.amount)} · Cod. ${scaleMatch.barcode}`,
       };
-    }
-
-    setCart((prev) => [
-      ...prev,
-      {
-        lineId: `scale-${scaleMatch.barcode}-${stamp}-${rand}`,
-        productId: `scale-receipt-${scaleMatch.barcode}`,
-        name: 'Scontrino Bilancia',
-        category: 'Pane e Lievitati',
-        unit: 'pz',
-        unitPrice: scaleMatch.amount,
-        vatRate: 4,
-        quantityOrGrams: 1,
-        notes: [`Bilancia ${scaleMatch.barcode}`],
-      },
-    ]);
-    return {
-      title: 'Scontrino Bilancia',
-      subtitle: `Aggiunto ${formatCurrency(scaleMatch.amount)} · Cod. ${scaleMatch.barcode}`,
-    };
-  }, []);
+    },
+    [setStationCart]
+  );
 
   const handleConfirmScaleOcrLines = useCallback(
     (lines: ScaleOcrCartLineInput[]) => {
@@ -2182,6 +2387,7 @@ export function PuntoCassaApp({
       }
       if (lines.length === 0) return;
 
+      const targetStation = activeCatalogStationRef.current;
       const stamp = Date.now();
       const mapped: CartItem[] = lines.map((line, idx) => ({
         lineId: `scale-ocr-${stamp}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
@@ -2195,7 +2401,7 @@ export function PuntoCassaApp({
         notes: line.notes,
       }));
 
-      setCart((prev) => [...prev, ...mapped]);
+      setStationCart(targetStation, (prev) => [...prev, ...mapped]);
       playScanBeep(true);
 
       const totalAdded = roundCurrency(
@@ -2206,13 +2412,14 @@ export function PuntoCassaApp({
         )
       );
       setComandaToast({
+        station: targetStation,
         ok: true,
         text: `Inserite ${mapped.length} ${
           mapped.length === 1 ? 'riga' : 'righe'
-        } bilancia (${formatCurrency(totalAdded)})`,
+        } bilancia su Scontrino ${targetStation} (${formatCurrency(totalAdded)})`,
       });
     },
-    [activeCashSession]
+    [activeCashSession, setStationCart]
   );
 
   const handleResolveUnknownBarcode = useCallback(
@@ -2228,9 +2435,12 @@ export function PuntoCassaApp({
         };
       }
 
+      const targetStation = activeCatalogStationRef.current;
+      const targetCartRef = targetStation === 1 ? cartRef : cart2Ref;
+
       const scaleMatch = parseScaleReceiptBarcode(code, products);
       if (scaleMatch) {
-        const feedback = applyScaleMatchToCart(scaleMatch);
+        const feedback = applyScaleMatchToCart(scaleMatch, targetStation);
         return {
           handled: true,
           feedbackType: 'found',
@@ -2270,7 +2480,7 @@ export function PuntoCassaApp({
           };
         }
 
-        const alreadyInCart = cartRef.current.some((item) =>
+        const alreadyInCart = targetCartRef.current.some((item) =>
           item.lineId.startsWith(`cmd-${comanda.orderId}-`)
         );
         if (alreadyInCart) {
@@ -2278,7 +2488,7 @@ export function PuntoCassaApp({
             handled: true,
             feedbackType: 'found',
             title: `Comanda #${comanda.orderNumber}`,
-            subtitle: 'Già caricata sullo scontrino attivo',
+            subtitle: `Già caricata sullo Scontrino ${targetStation}`,
             openRegisterModal: false,
           };
         }
@@ -2296,8 +2506,8 @@ export function PuntoCassaApp({
           notes: ci.notes,
         }));
 
-        setCart((prev) => [...prev, ...newLines]);
-        setLoadedComandeMeta((prev) => ({
+        setStationCart(targetStation, (prev) => [...prev, ...newLines]);
+        setStationComandeMeta(targetStation, (prev) => ({
           ...prev,
           [comanda.orderId]: {
             orderId: comanda.orderId,
@@ -2327,7 +2537,7 @@ export function PuntoCassaApp({
         return {
           handled: true,
           feedbackType: 'found',
-          title: `Comanda #${comanda.orderNumber} caricata`,
+          title: `Comanda #${comanda.orderNumber} caricata (Op. ${targetStation})`,
           subtitle: `${newLines.length} ${
             newLines.length === 1 ? 'riga' : 'righe'
           } sullo scontrino · ${formatCurrency(linesTotal)}`,
@@ -2346,379 +2556,506 @@ export function PuntoCassaApp({
         };
       }
     },
-    [activeCashSession, products, applyScaleMatchToCart]
+    [activeCashSession, products, applyScaleMatchToCart, setStationCart, setStationComandeMeta]
   );
 
 
-  // Shared Receipt Column JSX
-  const renderReceiptPanel = (isDrawer: boolean = false) => (
-    <div className="flex flex-col h-full bg-white">
-      {/* Receipt Header */}
-      <div className="px-3.5 lg:px-5 py-3 lg:py-3.5 border-b border-stone-200 flex items-center justify-between gap-2 lg:gap-3 shrink-0">
-        <div>
-          <h2 className="text-base font-extrabold text-stone-900">Scontrino Attivo</h2>
-          <p className="text-xs text-stone-500 font-mono-num">
-            {cart.length === 0
-              ? 'Nessun articolo inserito'
-              : `${cart.length} ${cart.length === 1 ? 'riga' : 'righe'} · Ordine #${String(
-                  nextProgressiveNumber
-                ).padStart(3, '0')}`}
-          </p>
-        </div>
+  // Shared Receipt Column JSX (supports independent Station 1 & Station 2)
+  const renderReceiptPanel = (
+    isDrawer: boolean = false,
+    station: StationId = 1,
+    compact: boolean = false
+  ) => {
+    const stationCart = station === 1 ? cart : cart2;
+    const stationTotals = station === 1 ? totals : totals2;
+    const stationComande =
+      station === 1 ? activeLoadedComande : activeLoadedComande2;
+    const stationProg =
+      station === 1 ? nextProgressiveNumber : station2ProgressivePreview;
+    const isStation2 = station === 2;
+    const isComandaPrintingThis = comandaPrintingStation === station;
+    const isComandaBusyAny = comandaPrintingStation !== null;
+    const stationToast =
+      comandaToast && (!comandaToast.station || comandaToast.station === station)
+        ? comandaToast
+        : null;
+    const isCatalogTarget = isDualOperatorMode && activeCatalogStation === station;
 
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setIsVoidModalOpen(true)}
-            title="Annulla uno scontrino emesso o lo scontrino attivo"
-            className="h-9 px-2.5 rounded-lg border border-red-200 bg-red-50/70 hover:bg-red-100 text-red-700 text-xs font-extrabold inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Ban className="w-3.5 h-3.5 shrink-0" />
-            <span>Annulla Scontrino</span>
-          </button>
-          {cart.length > 0 && (
-            <button
-              type="button"
-              onClick={handleClearCart}
-              className="h-9 px-2.5 rounded-lg border border-stone-200 hover:bg-red-50 hover:border-red-200 text-stone-600 hover:text-red-700 text-xs font-bold transition-colors whitespace-nowrap shrink-0"
-            >
-              Svuota
-            </button>
-          )}
-          {isDrawer && (
-            <button
-              type="button"
-              onClick={() => setMobileCartOpen(false)}
-              aria-label="Chiudi scontrino"
-              className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-stone-500 hover:bg-stone-100"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          )}
-        </div>
-      </div>
-
-      {activeLoadedComande.length > 0 && (
-        <div className="px-4 py-2 border-b border-amber-200 bg-amber-50/90 flex items-center gap-2 text-xs text-amber-950 shrink-0">
-          <ChefHat className="w-4 h-4 text-amber-700 shrink-0" />
-          <span className="font-bold truncate">
-            {activeLoadedComande
-              .map((cmd) => {
-                const details: string[] = [`Comanda #${cmd.orderNumber}`];
-                if (cmd.tableNumber !== undefined) {
-                  details.push(`Tavolo ${cmd.tableNumber}`);
-                } else if (cmd.deliveryMode) {
-                  details.push(cmd.deliveryMode);
-                }
-                return details.join(' · ');
-              })
-              .join(' | ')}
-          </span>
-        </div>
-      )}
-
-      {/* Receipt Items List */}
-      <div className="flex-1 overflow-y-auto pos-scroll divide-y divide-stone-100">
-        {cart.length === 0 ? (
-          <div className="h-full min-h-[220px] flex flex-col items-center justify-center p-8 text-center">
-            <div className="w-14 h-14 rounded-2xl bg-stone-100 text-stone-400 flex items-center justify-center mb-3">
-              <ShoppingBag className="w-7 h-7" />
+    return (
+      <div className="flex flex-col h-full bg-white">
+        {/* Receipt Header */}
+        <div
+          className={`${
+            compact ? 'px-2.5 xl:px-3.5 py-2.5' : 'px-3.5 lg:px-5 py-3 lg:py-3.5'
+          } border-b border-stone-200 flex items-center justify-between gap-1.5 shrink-0 ${
+            isDualOperatorMode
+              ? isStation2
+                ? 'bg-sky-50/75'
+                : 'bg-orange-50/70'
+              : 'bg-white'
+          }`}
+        >
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <h2
+                className={`${
+                  compact ? 'text-[13px] xl:text-sm' : 'text-base'
+                } font-extrabold truncate ${
+                  isDualOperatorMode
+                    ? isStation2
+                      ? 'text-sky-900'
+                      : 'text-orange-950'
+                    : 'text-stone-900'
+                }`}
+              >
+                {isDualOperatorMode
+                  ? `Scontrino ${station} · Op. ${station}`
+                  : 'Scontrino Attivo'}
+              </h2>
+              {isDualOperatorMode && (
+                <button
+                  type="button"
+                  onClick={() => setActiveCatalogStation(station)}
+                  title={`Invia articoli catalogo su Scontrino ${station}`}
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold transition-colors shrink-0 ${
+                    isCatalogTarget
+                      ? isStation2
+                        ? 'bg-sky-700 text-white'
+                        : 'bg-orange-700 text-white'
+                      : 'bg-white/80 border border-stone-300 text-stone-600 hover:text-stone-900'
+                  }`}
+                >
+                  {isCatalogTarget ? 'Catalogo ✓' : 'Usa Catalogo'}
+                </button>
+              )}
             </div>
-            <p className="text-sm font-bold text-stone-800">Scontrino vuoto</p>
-            <p className="text-xs text-stone-500 mt-1 max-w-[240px]">
-              Seleziona i prodotti dal catalogo a sinistra per iniziare la vendita.
+            <p className="text-[11px] text-stone-500 font-mono-num truncate">
+              {stationCart.length === 0
+                ? 'Nessun articolo'
+                : `${stationCart.length} ${
+                    stationCart.length === 1 ? 'riga' : 'righe'
+                  } · #${String(stationProg).padStart(3, '0')}`}
             </p>
           </div>
-        ) : (
-          cart.map((item) => {
-            const lineTotal = calculateLineTotal(
-              item.unit,
-              item.unitPrice,
-              item.quantityOrGrams
-            );
 
-            return (
-              <div key={item.lineId} className="px-3.5 lg:px-5 py-3 lg:py-3.5 hover:bg-stone-50/60 transition-colors">
-                <div className="flex items-start justify-between gap-2 lg:gap-3">
-                  <div className="min-w-0">
-                    <p className="text-xs lg:text-sm font-bold text-stone-900 leading-snug">
-                      {item.name}
-                    </p>
-                    <p className="text-[11px] lg:text-xs text-stone-500 font-mono-num mt-0.5">
-                      {formatCurrency(item.unitPrice)}/{item.unit} ·{' '}
-                      {isVentilated ? 'IVA VI' : `IVA ${item.vatRate}%`}
-                    </p>
-                  </div>
-                  <span className="font-mono-num text-sm lg:text-base font-extrabold text-stone-900 shrink-0">
-                    {formatCurrency(lineTotal)}
-                  </span>
-                </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setVoidModalStation(station);
+                setIsVoidModalOpen(true);
+              }}
+              title={`Annulla uno scontrino emesso o lo Scontrino ${station}`}
+              className={`${
+                compact ? 'h-8 px-2 text-[11px]' : 'h-9 px-2.5 text-xs'
+              } rounded-lg border border-red-200 bg-red-50/70 hover:bg-red-100 text-red-700 font-extrabold inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer`}
+            >
+              <Ban className="w-3.5 h-3.5 shrink-0" />
+              <span>{compact ? 'Annulla' : 'Annulla Scontrino'}</span>
+            </button>
+            {stationCart.length > 0 && (
+              <button
+                type="button"
+                onClick={() => handleClearCart(station)}
+                className={`${
+                  compact ? 'h-8 px-2 text-[11px]' : 'h-9 px-2.5 text-xs'
+                } rounded-lg border border-stone-200 bg-white hover:bg-red-50 hover:border-red-200 text-stone-600 hover:text-red-700 font-bold transition-colors whitespace-nowrap shrink-0`}
+              >
+                Svuota
+              </button>
+            )}
+            {isDrawer && (
+              <button
+                type="button"
+                onClick={() => setMobileCartOpen(false)}
+                aria-label="Chiudi scontrino"
+                className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-stone-500 hover:bg-stone-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            )}
+          </div>
+        </div>
 
-                {item.notes.length > 0 && (
-                  <div className="mt-2 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200/80 text-xs font-semibold text-amber-900">
-                    Nota: {item.notes.join(' · ')}
-                  </div>
-                )}
-
-                <div className="mt-2 lg:mt-2.5 flex items-center justify-between gap-1.5 lg:gap-2">
-                  {/* Quantity or Weight adjuster */}
-                  {item.unit === 'pz' ? (
-                    <div className="inline-flex items-center rounded-xl border border-stone-200 bg-stone-50 p-0.5">
-                      <button
-                        type="button"
-                        onClick={() => handleAdjustPieceQty(item.lineId, -1)}
-                        aria-label={`Diminuisci ${item.name}`}
-                        className="w-8 h-8 lg:w-9 lg:h-9 rounded-lg flex items-center justify-center text-stone-700 hover:bg-white active:scale-95 transition-all"
-                      >
-                        <Minus className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
-                      </button>
-                      <span className="w-7 lg:w-10 text-center font-mono-num text-xs lg:text-sm font-extrabold text-stone-900">
-                        {item.quantityOrGrams}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleAdjustPieceQty(item.lineId, 1)}
-                        aria-label={`Aumenta ${item.name}`}
-                        className="w-8 h-8 lg:w-9 lg:h-9 rounded-lg flex items-center justify-center text-stone-700 hover:bg-white active:scale-95 transition-all"
-                      >
-                        <Plus className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => handleEditCartLineWeight(item)}
-                      className="h-8 lg:h-9 px-2.5 lg:px-3 rounded-xl border border-stone-200 bg-stone-50 hover:bg-stone-100 text-stone-800 text-xs font-bold font-mono-num flex items-center gap-1.5 active:scale-[0.97] transition-all"
-                    >
-                      <Scale className="w-3.5 h-3.5 text-orange-700" />
-                      <span>{formatWeightOrQty('kg', item.quantityOrGrams)}</span>
-                    </button>
-                  )}
-
-                  <div className="flex items-center gap-1 lg:gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setNoteEditingItem(item)}
-                      className={`h-8 lg:h-9 px-2 lg:px-3 rounded-xl border text-xs font-bold flex items-center gap-1 active:scale-[0.97] transition-all ${
-                        item.notes.length > 0
-                          ? 'border-amber-300 bg-amber-50 text-amber-900'
-                          : 'border-stone-200 bg-white hover:bg-stone-100 text-stone-700'
-                      }`}
-                    >
-                      <MessageSquarePlus className="w-3.5 h-3.5" />
-                      <span>Nota</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveLine(item.lineId)}
-                      aria-label={`Rimuovi ${item.name}`}
-                      className="w-8 h-8 lg:w-9 lg:h-9 rounded-xl border border-stone-200 bg-white hover:bg-red-50 hover:border-red-200 text-stone-400 hover:text-red-700 flex items-center justify-center active:scale-[0.97] transition-all"
-                    >
-                      <Trash2 className="w-3.5 h-3.5 lg:w-4 lg:h-4" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            );
-          })
-        )}
-      </div>
-
-      {/* Bottom Checkout & VAT Summary */}
-      <div className="border-t border-stone-200 bg-stone-50/90 p-3 lg:p-4 space-y-2.5 lg:space-y-3 shrink-0">
-        {/* Regime IVA / Scorporo */}
-        {isVentilated ? (
-          <div className="bg-white border border-stone-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2">
-            <div>
-              <span className="block text-xs font-bold text-stone-900">
-                Regime: IVA Ventilata (VI)
-              </span>
-              <span className="block text-[11px] text-stone-500">
-                Corrispettivo lordo · Ripartizione a cura del commercialista
-              </span>
-            </div>
-            <span className="font-mono-num text-xs font-bold text-stone-700 shrink-0">
-              VI
+        {stationComande.length > 0 && (
+          <div className="px-3 py-1.5 border-b border-amber-200 bg-amber-50/90 flex items-center gap-1.5 text-[11px] text-amber-950 shrink-0">
+            <ChefHat className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+            <span className="font-bold truncate">
+              {stationComande
+                .map((cmd) => {
+                  const details: string[] = [`Comanda #${cmd.orderNumber}`];
+                  if (cmd.tableNumber !== undefined) {
+                    details.push(`Tavolo ${cmd.tableNumber}`);
+                  } else if (cmd.deliveryMode) {
+                    details.push(cmd.deliveryMode);
+                  }
+                  return details.join(' · ');
+                })
+                .join(' | ')}
             </span>
           </div>
-        ) : (
-          <div className="bg-white border border-stone-200 rounded-xl px-3.5 py-2.5">
-            <div className="flex items-center justify-between text-[11px] font-bold text-stone-500 pb-1 border-b border-stone-100">
-              <span>Scorporo IVA</span>
-              <span className="font-mono-num">Imponibile / IVA / Lordo</span>
-            </div>
-            {totals.vatBreakdown.length === 0 ? (
-              <p className="text-[11px] text-stone-400 pt-1.5 font-mono-num">
-                4% · 10% · 22% — € 0,00
+        )}
+
+        {/* Receipt Items List */}
+        <div className="flex-1 overflow-y-auto pos-scroll divide-y divide-stone-100">
+          {stationCart.length === 0 ? (
+            <div className="h-full min-h-[180px] flex flex-col items-center justify-center p-5 text-center">
+              <div
+                className={`w-12 h-12 rounded-2xl flex items-center justify-center mb-2.5 ${
+                  isDualOperatorMode && isStation2
+                    ? 'bg-sky-50 text-sky-600'
+                    : 'bg-stone-100 text-stone-400'
+                }`}
+              >
+                <ShoppingBag className="w-6 h-6" />
+              </div>
+              <p className="text-xs font-bold text-stone-800">
+                {isDualOperatorMode
+                  ? `Scontrino ${station} vuoto`
+                  : 'Scontrino vuoto'}
               </p>
-            ) : (
-              <div className="space-y-1 pt-1.5">
-                {totals.vatBreakdown.map((row) => (
-                  <div
-                    key={row.rate}
-                    className="flex items-center justify-between text-xs font-mono-num text-stone-700"
-                  >
-                    <span className="font-bold text-stone-900">IVA {row.rate}%</span>
-                    <span>
-                      {formatCurrency(row.net)} + {formatCurrency(row.vat)} ={' '}
-                      <strong className="text-stone-900">{formatCurrency(row.gross)}</strong>
+              <p className="text-[11px] text-stone-500 mt-1 max-w-[200px]">
+                {isDualOperatorMode
+                  ? `Usa la Tastiera ${station} oppure seleziona Op. ${station} nel catalogo.`
+                  : 'Seleziona i prodotti dal catalogo a sinistra per iniziare la vendita.'}
+              </p>
+            </div>
+          ) : (
+            stationCart.map((item) => {
+              const lineTotal = calculateLineTotal(
+                item.unit,
+                item.unitPrice,
+                item.quantityOrGrams
+              );
+
+              return (
+                <div
+                  key={item.lineId}
+                  className={`${
+                    compact ? 'px-2.5 xl:px-3.5 py-2.5' : 'px-3.5 lg:px-5 py-3 lg:py-3.5'
+                  } hover:bg-stone-50/60 transition-colors`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-stone-900 leading-snug">
+                        {item.name}
+                      </p>
+                      <p className="text-[11px] text-stone-500 font-mono-num mt-0.5">
+                        {formatCurrency(item.unitPrice)}/{item.unit} ·{' '}
+                        {isVentilated ? 'IVA VI' : `IVA ${item.vatRate}%`}
+                      </p>
+                    </div>
+                    <span className="font-mono-num text-xs xl:text-sm font-extrabold text-stone-900 shrink-0">
+                      {formatCurrency(lineTotal)}
                     </span>
                   </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
 
-        {/* Discount, Comanda & Print Actions */}
-        <div className="grid grid-cols-3 gap-1.5 lg:gap-2">
-          <button
-            type="button"
-            disabled={cart.length === 0}
-            onClick={() => setIsDiscountOpen(true)}
-            className={`h-10 lg:h-11 px-2 rounded-xl border text-[11px] lg:text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.98] transition-all disabled:opacity-45 disabled:pointer-events-none ${
-              totals.discountAmount > 0
-                ? 'border-orange-300 bg-orange-50 text-orange-800'
-                : 'border-stone-300 bg-white hover:bg-stone-100 text-stone-800'
-            }`}
-          >
-            <Percent className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">
-              {totals.discountAmount > 0
-                ? `${totals.discountLabel} (-${formatCurrency(totals.discountAmount)})`
-                : 'Sconto'}
-            </span>
-          </button>
+                  {item.notes.length > 0 && (
+                    <div className="mt-1.5 px-2 py-1 rounded-lg bg-amber-50 border border-amber-200/80 text-[11px] font-semibold text-amber-900">
+                      Nota: {item.notes.join(' · ')}
+                    </div>
+                  )}
 
-          <button
-            type="button"
-            disabled={cart.length === 0 || comandaPrinting}
-            onClick={() => void handleDirectComandaPrint()}
-            className="h-10 lg:h-11 px-2 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 disabled:opacity-45 disabled:pointer-events-none text-stone-800 text-[11px] lg:text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.98] transition-all cursor-pointer touch-manipulation"
-          >
-            {comandaPrinting ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-700 shrink-0" />
-            ) : (
-              <ChefHat className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-            )}
-            <span className="truncate">
-              {comandaPrinting ? 'Invio...' : 'Comanda'}
-            </span>
-          </button>
+                  <div className="mt-2 flex items-center justify-between gap-1.5">
+                    {item.unit === 'pz' ? (
+                      <div className="inline-flex items-center rounded-xl border border-stone-200 bg-stone-50 p-0.5">
+                        <button
+                          type="button"
+                          onClick={() => handleAdjustPieceQty(item.lineId, -1, station)}
+                          aria-label={`Diminuisci ${item.name}`}
+                          className={`${
+                            compact ? 'w-7 h-7' : 'w-8 h-8 lg:w-9 lg:h-9'
+                          } rounded-lg flex items-center justify-center text-stone-700 hover:bg-white active:scale-95 transition-all`}
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        <span
+                          className={`${
+                            compact ? 'w-6 text-xs' : 'w-7 lg:w-10 text-xs lg:text-sm'
+                          } text-center font-mono-num font-extrabold text-stone-900`}
+                        >
+                          {item.quantityOrGrams}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleAdjustPieceQty(item.lineId, 1, station)}
+                          aria-label={`Aumenta ${item.name}`}
+                          className={`${
+                            compact ? 'w-7 h-7' : 'w-8 h-8 lg:w-9 lg:h-9'
+                          } rounded-lg flex items-center justify-center text-stone-700 hover:bg-white active:scale-95 transition-all`}
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleEditCartLineWeight(item, station)}
+                        className={`${
+                          compact ? 'h-7 px-2' : 'h-8 lg:h-9 px-2.5 lg:px-3'
+                        } rounded-xl border border-stone-200 bg-stone-50 hover:bg-stone-100 text-stone-800 text-[11px] font-bold font-mono-num flex items-center gap-1 active:scale-[0.97] transition-all`}
+                      >
+                        <Scale
+                          className={`w-3.5 h-3.5 ${
+                            isStation2 ? 'text-sky-700' : 'text-orange-700'
+                          }`}
+                        />
+                        <span>{formatWeightOrQty('kg', item.quantityOrGrams)}</span>
+                      </button>
+                    )}
 
-          <button
-            type="button"
-            disabled={cart.length === 0}
-            onClick={handlePrintActiveReceipt}
-            className="h-10 lg:h-11 px-2 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 disabled:opacity-45 disabled:pointer-events-none text-stone-800 text-[11px] lg:text-xs font-bold flex items-center justify-center gap-1 active:scale-[0.98] transition-all cursor-pointer touch-manipulation"
-          >
-            <Printer className="w-3.5 h-3.5 text-stone-700 shrink-0" />
-            <span className="truncate">Stampa Scontrino</span>
-          </button>
-        </div>
-
-        {comandaToast && (
-          <div
-            role="status"
-            className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 ${
-              comandaToast.ok
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                : 'border-amber-200 bg-amber-50 text-amber-900'
-            }`}
-          >
-            <div className="flex items-center gap-1.5 min-w-0">
-              <Check
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  comandaToast.ok ? 'text-emerald-700' : 'text-amber-700'
-                }`}
-              />
-              <span className="truncate">{comandaToast.text}</span>
-            </div>
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setComandaModalPayload(null);
-                  setComandaModalAutoSystemPrint(false);
-                  setComandaModalInitialFeedback(null);
-                  setIsComandaOpen(true);
-                }}
-                className={`px-2 py-0.5 rounded-md bg-white border text-[11px] font-bold ${
-                  comandaToast.ok
-                    ? 'border-emerald-200 text-emerald-800 hover:bg-emerald-100'
-                    : 'border-amber-200 text-amber-900 hover:bg-amber-100'
-                }`}
-              >
-                Anteprima
-              </button>
-              <button
-                type="button"
-                onClick={() => setComandaToast(null)}
-                aria-label="Chiudi avviso comanda"
-                className="p-0.5 rounded text-emerald-700 hover:bg-emerald-100"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Grand Total (with automatic 5-cent rounding) */}
-        <div className="flex items-baseline justify-between gap-2 pt-0.5 lg:pt-1">
-          <div className="min-w-0">
-            <span className="text-xs lg:text-sm font-bold text-stone-600">Totale da Pagare</span>
-            {(totals.discountAmount > 0 || totals.roundingAdjustment !== 0) && (
-              <span className="block text-[11px] text-stone-500 font-mono-num truncate">
-                {totals.discountAmount > 0 && (
-                  <span className="line-through text-stone-400 mr-1.5">
-                    {formatCurrency(totals.subtotalGross)}
-                  </span>
-                )}
-                {totals.roundingAdjustment !== 0 && (
-                  <span>
-                    Arrot. 5 cent: {totals.roundingAdjustment > 0 ? '+' : ''}
-                    {formatCurrency(totals.roundingAdjustment)}
-                  </span>
-                )}
-              </span>
-            )}
-          </div>
-          <span className="font-mono-num text-2xl lg:text-3xl font-extrabold text-stone-900 tracking-tight shrink-0">
-            {formatCurrency(totals.totalGross)}
-          </span>
-        </div>
-
-        {(checkoutError || supabaseError) && (
-          <div
-            role="alert"
-            className="p-2.5 rounded-xl border border-red-200 bg-red-50 text-xs font-semibold text-red-800 flex items-start gap-2"
-          >
-            <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
-            <span className="break-words">{checkoutError || supabaseError}</span>
-          </div>
-        )}
-
-        {/* Final Cash Register (RT) Closure opens Payment Method Selector */}
-        <button
-          type="button"
-          disabled={cart.length === 0 || sessionActionPending}
-          onClick={() => setIsPaymentMethodOpen(true)}
-          className="w-full h-12 lg:h-14 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:bg-stone-300 disabled:text-stone-500 text-white text-sm sm:text-base font-extrabold flex items-center justify-center gap-2 shadow-xs active:scale-[0.98] transition-all cursor-pointer"
-        >
-          {sessionActionPending ? (
-            <Loader2 className="w-5 h-5 animate-spin shrink-0" />
-          ) : (
-            <Printer className="w-5 h-5 shrink-0" />
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNoteEditingStation(station);
+                          setNoteEditingItem(item);
+                        }}
+                        className={`${
+                          compact ? 'h-7 px-2' : 'h-8 lg:h-9 px-2 lg:px-3'
+                        } rounded-xl border text-[11px] font-bold flex items-center gap-1 active:scale-[0.97] transition-all ${
+                          item.notes.length > 0
+                            ? 'border-amber-300 bg-amber-50 text-amber-900'
+                            : 'border-stone-200 bg-white hover:bg-stone-100 text-stone-700'
+                        }`}
+                      >
+                        <MessageSquarePlus className="w-3 h-3" />
+                        <span>Nota</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveLine(item.lineId, station)}
+                        aria-label={`Rimuovi ${item.name}`}
+                        className={`${
+                          compact ? 'w-7 h-7' : 'w-8 h-8 lg:w-9 lg:h-9'
+                        } rounded-xl border border-stone-200 bg-white hover:bg-red-50 hover:border-red-200 text-stone-400 hover:text-red-700 flex items-center justify-center active:scale-[0.97] transition-all`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })
           )}
-          <span className="truncate">
-            {sessionActionPending
-              ? 'Salvataggio...'
-              : 'Chiudi Scontrino (Cassa RT)'}
-          </span>
-        </button>
+        </div>
+
+        {/* Bottom Checkout & VAT Summary */}
+        <div
+          className={`border-t border-stone-200 bg-stone-50/90 ${
+            compact ? 'p-2.5 space-y-2' : 'p-3 lg:p-4 space-y-2.5 lg:space-y-3'
+          } shrink-0`}
+        >
+          {/* Regime IVA / Scorporo */}
+          {isVentilated ? (
+            <div className="bg-white border border-stone-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <span className="block text-[11px] font-bold text-stone-900 truncate">
+                  IVA Ventilata (VI)
+                </span>
+                {!compact && (
+                  <span className="block text-[11px] text-stone-500">
+                    Corrispettivo lordo · Ripartizione a cura del commercialista
+                  </span>
+                )}
+              </div>
+              <span className="font-mono-num text-xs font-bold text-stone-700 shrink-0">
+                VI
+              </span>
+            </div>
+          ) : (
+            <div className="bg-white border border-stone-200 rounded-xl px-3 py-2">
+              <div className="flex items-center justify-between text-[10px] font-bold text-stone-500 pb-1 border-b border-stone-100">
+                <span>Scorporo IVA</span>
+                <span className="font-mono-num">Impon. / IVA / Lordo</span>
+              </div>
+              {stationTotals.vatBreakdown.length === 0 ? (
+                <p className="text-[11px] text-stone-400 pt-1 font-mono-num">
+                  4% · 10% · 22% — € 0,00
+                </p>
+              ) : (
+                <div className="space-y-0.5 pt-1">
+                  {stationTotals.vatBreakdown.map((row) => (
+                    <div
+                      key={row.rate}
+                      className="flex items-center justify-between text-[11px] font-mono-num text-stone-700"
+                    >
+                      <span className="font-bold text-stone-900">{row.rate}%</span>
+                      <span className="truncate">
+                        {formatCurrency(row.net)} + {formatCurrency(row.vat)} ={' '}
+                        <strong className="text-stone-900">{formatCurrency(row.gross)}</strong>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Discount, Comanda & Print Actions */}
+          <div className="grid grid-cols-3 gap-1">
+            <button
+              type="button"
+              disabled={stationCart.length === 0}
+              onClick={() => {
+                setDiscountStation(station);
+                setIsDiscountOpen(true);
+              }}
+              className={`${
+                compact ? 'h-9 text-[11px]' : 'h-10 lg:h-11 text-[11px] lg:text-xs'
+              } px-1.5 rounded-xl border font-bold flex items-center justify-center gap-1 active:scale-[0.98] transition-all disabled:opacity-45 disabled:pointer-events-none ${
+                stationTotals.discountAmount > 0
+                  ? 'border-orange-300 bg-orange-50 text-orange-800'
+                  : 'border-stone-300 bg-white hover:bg-stone-100 text-stone-800'
+              }`}
+            >
+              <Percent className="w-3 h-3 shrink-0" />
+              <span className="truncate">
+                {stationTotals.discountAmount > 0
+                  ? `${stationTotals.discountLabel}`
+                  : 'Sconto'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={stationCart.length === 0 || isComandaBusyAny}
+              onClick={() => void handleDirectComandaPrint(station)}
+              className={`${
+                compact ? 'h-9 text-[11px]' : 'h-10 lg:h-11 text-[11px] lg:text-xs'
+              } px-1.5 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 disabled:opacity-45 disabled:pointer-events-none text-stone-800 font-bold flex items-center justify-center gap-1 active:scale-[0.98] transition-all cursor-pointer touch-manipulation`}
+            >
+              {isComandaPrintingThis ? (
+                <Loader2 className="w-3 h-3 animate-spin text-amber-700 shrink-0" />
+              ) : (
+                <ChefHat className="w-3 h-3 text-amber-700 shrink-0" />
+              )}
+              <span className="truncate">
+                {isComandaPrintingThis ? 'Invio...' : 'Comanda'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={stationCart.length === 0}
+              onClick={() => handlePrintActiveReceipt(station)}
+              className={`${
+                compact ? 'h-9 text-[11px]' : 'h-10 lg:h-11 text-[11px] lg:text-xs'
+              } px-1.5 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 disabled:opacity-45 disabled:pointer-events-none text-stone-800 font-bold flex items-center justify-center gap-1 active:scale-[0.98] transition-all cursor-pointer touch-manipulation`}
+            >
+              <Printer className="w-3 h-3 text-stone-700 shrink-0" />
+              <span className="truncate">{compact ? 'Stampa' : 'Stampa Scontrino'}</span>
+            </button>
+          </div>
+
+          {stationToast && (
+            <div
+              role="status"
+              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold flex items-center justify-between gap-1.5 ${
+                stationToast.ok
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : 'border-amber-200 bg-amber-50 text-amber-900'
+              }`}
+            >
+              <div className="flex items-center gap-1 min-w-0">
+                <Check
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    stationToast.ok ? 'text-emerald-700' : 'text-amber-700'
+                  }`}
+                />
+                <span className="truncate">{stationToast.text}</span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setComandaModalStation(station);
+                    setComandaModalPayload(null);
+                    setComandaModalAutoSystemPrint(false);
+                    setComandaModalInitialFeedback(null);
+                    setIsComandaOpen(true);
+                  }}
+                  className={`px-1.5 py-0.5 rounded bg-white border text-[10px] font-bold ${
+                    stationToast.ok
+                      ? 'border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                      : 'border-amber-200 text-amber-900 hover:bg-amber-100'
+                  }`}
+                >
+                  Anteprima
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setComandaToast(null)}
+                  aria-label="Chiudi avviso comanda"
+                  className="p-0.5 rounded text-emerald-700 hover:bg-emerald-100"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Grand Total (with automatic 5-cent rounding) */}
+          <div className="flex items-baseline justify-between gap-2 pt-0.5">
+            <div className="min-w-0">
+              <span className="text-[11px] lg:text-xs font-bold text-stone-600">
+                {isDualOperatorMode ? `Totale Op. ${station}` : 'Totale da Pagare'}
+              </span>
+              {(stationTotals.discountAmount > 0 ||
+                stationTotals.roundingAdjustment !== 0) && (
+                <span className="block text-[10px] text-stone-500 font-mono-num truncate">
+                  {stationTotals.discountAmount > 0 && (
+                    <span className="line-through text-stone-400 mr-1">
+                      {formatCurrency(stationTotals.subtotalGross)}
+                    </span>
+                  )}
+                  {stationTotals.roundingAdjustment !== 0 && (
+                    <span>
+                      Arrot.: {stationTotals.roundingAdjustment > 0 ? '+' : ''}
+                      {formatCurrency(stationTotals.roundingAdjustment)}
+                    </span>
+                  )}
+                </span>
+              )}
+            </div>
+            <span
+              className={`font-mono-num ${
+                compact ? 'text-xl xl:text-2xl' : 'text-2xl lg:text-3xl'
+              } font-extrabold text-stone-900 tracking-tight shrink-0`}
+            >
+              {formatCurrency(stationTotals.totalGross)}
+            </span>
+          </div>
+
+          {/* Final Cash Register (RT) Closure opens Payment Method Selector */}
+          <button
+            type="button"
+            disabled={stationCart.length === 0 || sessionActionPending}
+            onClick={() => {
+              setPaymentMethodStation(station);
+              setIsPaymentMethodOpen(true);
+            }}
+            className={`w-full ${
+              compact ? 'h-11 text-xs xl:text-sm' : 'h-12 lg:h-14 text-sm sm:text-base'
+            } rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:bg-stone-300 disabled:text-stone-500 text-white font-extrabold flex items-center justify-center gap-1.5 shadow-xs active:scale-[0.98] transition-all cursor-pointer`}
+          >
+            {sessionActionPending ? (
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            ) : (
+              <Printer className="w-4 h-4 shrink-0" />
+            )}
+            <span className="truncate">
+              {sessionActionPending
+                ? 'Salvataggio...'
+                : compact
+                ? `Chiudi Scontrino ${station}`
+                : 'Chiudi Scontrino (Cassa RT)'}
+            </span>
+          </button>
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <div
@@ -2918,13 +3255,93 @@ export function PuntoCassaApp({
           {/* LEFT COLUMN: Cartelle Reparti & Sottoprodotti */}
           <section
             aria-label="Cartelle e Prodotti"
-            className="flex-1 flex flex-col min-w-0 md:min-w-[200px] lg:min-w-[260px] overflow-hidden"
+            className={`flex-1 flex flex-col min-w-0 overflow-hidden ${
+              isDualOperatorMode
+                ? 'md:min-w-[180px] lg:min-w-[185px] xl:min-w-[215px]'
+                : 'md:min-w-[200px] lg:min-w-[260px]'
+            }`}
           >
-            {/* Category Folder Tabs & Prominent Product Search */}
-            <div className="px-3 lg:px-4 pt-3 pb-2.5 bg-[#F6F5F1] border-b border-stone-200/80 space-y-2.5 shrink-0">
+            {/* Category Folder Tabs, Dual-Operator Switcher & Search */}
+            <div className="px-2.5 xl:px-3.5 pt-2.5 pb-2 bg-[#F6F5F1] border-b border-stone-200/80 space-y-2 shrink-0">
+              {/* Dual-Operator Mode & Target Station Strip */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div
+                  role="group"
+                  aria-label="Modalità postazioni"
+                  className="inline-flex items-center p-0.5 rounded-xl bg-stone-200/80 border border-stone-300/60"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={!isDualOperatorMode}
+                    onClick={() => {
+                      setIsDualOperatorMode(false);
+                      setActiveCatalogStation(1);
+                    }}
+                    className={`h-7 px-2.5 rounded-lg text-[11px] font-bold transition-all ${
+                      !isDualOperatorMode
+                        ? 'bg-white text-stone-900 shadow-2xs'
+                        : 'text-stone-600 hover:text-stone-900'
+                    }`}
+                  >
+                    1 Op.
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={isDualOperatorMode}
+                    onClick={() => setIsDualOperatorMode(true)}
+                    className={`h-7 px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition-all ${
+                      isDualOperatorMode
+                        ? 'bg-stone-900 text-white shadow-2xs'
+                        : 'text-stone-600 hover:text-stone-900'
+                    }`}
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    <span>2 Op.</span>
+                  </button>
+                </div>
+
+                {isDualOperatorMode && (
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[11px] font-bold text-stone-500 hidden sm:inline">
+                      Catalogo →
+                    </span>
+                    <div
+                      role="group"
+                      aria-label="Scontrino di destinazione catalogo"
+                      className="inline-flex items-center p-0.5 rounded-xl bg-white border border-stone-200 shadow-2xs"
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={activeCatalogStation === 1}
+                        onClick={() => setActiveCatalogStation(1)}
+                        className={`h-7 px-2 rounded-lg text-[11px] font-extrabold font-mono-num transition-all whitespace-nowrap ${
+                          activeCatalogStation === 1
+                            ? 'bg-orange-700 text-white'
+                            : 'text-stone-600 hover:bg-stone-100'
+                        }`}
+                      >
+                        Op. 1{cart.length > 0 ? ` (${cart.length})` : ''}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={activeCatalogStation === 2}
+                        onClick={() => setActiveCatalogStation(2)}
+                        className={`h-7 px-2 rounded-lg text-[11px] font-extrabold font-mono-num transition-all whitespace-nowrap ${
+                          activeCatalogStation === 2
+                            ? 'bg-sky-700 text-white'
+                            : 'text-stone-600 hover:bg-stone-100'
+                        }`}
+                      >
+                        Op. 2{cart2.length > 0 ? ` (${cart2.length})` : ''}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <div className="flex items-center gap-2">
                 <div className="flex items-center flex-1 rounded-xl border-2 border-orange-600 bg-white shadow-xs overflow-hidden focus-within:ring-2 focus-within:ring-orange-500/35">
-                  <Search className="w-5 h-5 text-orange-700 ml-3 shrink-0 pointer-events-none" />
+                  <Search className="w-4 h-4 xl:w-5 xl:h-5 text-orange-700 ml-2.5 shrink-0 pointer-events-none" />
                   <input
                     ref={searchInputRef}
                     type="text"
@@ -2956,8 +3373,10 @@ export function PuntoCassaApp({
                           return;
                         }
                         playScanBeep(true);
-                        const fb = applyScaleMatchToCart(scaleMatch);
+                        const targetStation = activeCatalogStationRef.current;
+                        const fb = applyScaleMatchToCart(scaleMatch, targetStation);
                         setComandaToast({
+                          station: targetStation,
                           ok: true,
                           text: `${fb.title} · ${fb.subtitle}`,
                         });
@@ -2986,7 +3405,7 @@ export function PuntoCassaApp({
                     }}
                     placeholder="Cerca prodotto..."
                     aria-label="Cerca prodotto"
-                    className="flex-1 min-w-0 h-11 px-2.5 bg-transparent text-sm font-bold text-stone-900 placeholder:text-stone-500 placeholder:font-bold focus:outline-none"
+                    className="flex-1 min-w-0 h-10 px-2 bg-transparent text-xs xl:text-sm font-bold text-stone-900 placeholder:text-stone-500 placeholder:font-bold focus:outline-none"
                   />
                   {searchQuery && (
                     <button
@@ -2996,7 +3415,7 @@ export function PuntoCassaApp({
                         searchInputRef.current?.focus();
                       }}
                       aria-label="Pulisci ricerca"
-                      className="w-8 h-8 mr-1 rounded-lg flex items-center justify-center text-stone-500 hover:bg-stone-100 hover:text-stone-900 shrink-0"
+                      className="w-7 h-7 mr-1 rounded-lg flex items-center justify-center text-stone-500 hover:bg-stone-100 hover:text-stone-900 shrink-0"
                     >
                       <X className="w-4 h-4" />
                     </button>
@@ -3004,10 +3423,10 @@ export function PuntoCassaApp({
                   <button
                     type="button"
                     onClick={() => searchInputRef.current?.focus()}
-                    className="h-11 px-3.5 sm:px-4 bg-orange-700 hover:bg-orange-800 text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-[0.98] transition-all cursor-pointer"
+                    className="h-10 px-3 bg-orange-700 hover:bg-orange-800 text-white text-xs font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 active:scale-[0.98] transition-all cursor-pointer"
                   >
-                    <Search className="w-4 h-4 shrink-0" />
-                    <span>Cerca Prodotto</span>
+                    <Search className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline">Cerca</span>
                   </button>
                 </div>
 
@@ -3015,7 +3434,7 @@ export function PuntoCassaApp({
                 <button
                   type="button"
                   onClick={() => setIsCustomPriceOpen(true)}
-                  className="md:hidden h-11 px-3 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 active:scale-[0.98] transition-all"
+                  className="md:hidden h-10 px-3 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 active:scale-[0.98] transition-all"
                 >
                   <Calculator className="w-4 h-4" />
                   <span>Tastiera</span>
@@ -3114,7 +3533,13 @@ export function PuntoCassaApp({
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
+                  <div
+                    className={`grid gap-2.5 ${
+                      isDualOperatorMode
+                        ? 'grid-cols-2 2xl:grid-cols-3'
+                        : 'grid-cols-2 lg:grid-cols-3'
+                    }`}
+                  >
                     {folderSummaries.map((folder) => (
                       <button
                         key={folder.category}
@@ -3268,10 +3693,22 @@ export function PuntoCassaApp({
                       </div>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    <div
+                      className={`grid gap-2.5 ${
+                        isDualOperatorMode
+                          ? 'grid-cols-2 2xl:grid-cols-3'
+                          : 'grid-cols-2 lg:grid-cols-3'
+                      }`}
+                    >
                       {visibleProducts.map((product) => {
                         const isKg = product.unit === 'kg';
-                        const inCartCount = cart
+                        const activeCatalogCart =
+                          activeCatalogStation === 1 ? cart : cart2;
+                        const activeCatalogMultiplier =
+                          activeCatalogStation === 1
+                            ? pendingMultiplier
+                            : pendingMultiplier2;
+                        const inCartCount = activeCatalogCart
                           .filter((i) => i.productId === product.id)
                           .reduce((sum, i) => sum + (isKg ? 1 : i.quantityOrGrams), 0);
 
@@ -3427,10 +3864,12 @@ export function PuntoCassaApp({
                               handleProductClick(product);
                             }}
                             className={`group relative min-h-[96px] p-2.5 lg:p-3 rounded-xl border text-left flex flex-col justify-between select-none transition-all duration-150 active:scale-[0.97] ${
-                              pendingMultiplier !== null
+                              activeCatalogMultiplier !== null
                                 ? 'bg-amber-50/70 border-amber-300 hover:border-orange-500'
                                 : inCartCount > 0
-                                ? 'bg-orange-50/60 border-orange-300 hover:border-orange-400'
+                                ? activeCatalogStation === 2 && isDualOperatorMode
+                                  ? 'bg-sky-50/70 border-sky-300 hover:border-sky-400'
+                                  : 'bg-orange-50/60 border-orange-300 hover:border-orange-400'
                                 : 'bg-white border-stone-200 hover:border-stone-300 hover:bg-stone-50/40'
                             }`}
                           >
@@ -3481,13 +3920,15 @@ export function PuntoCassaApp({
 
                               <span
                                 className={`text-[11px] font-bold whitespace-nowrap shrink-0 ${
-                                  pendingMultiplier !== null || isKg
-                                    ? 'text-orange-700'
+                                  activeCatalogMultiplier !== null || isKg
+                                    ? activeCatalogStation === 2 && isDualOperatorMode
+                                      ? 'text-sky-700'
+                                      : 'text-orange-700'
                                     : 'text-stone-600'
                                 }`}
                               >
-                                {pendingMultiplier !== null
-                                  ? `${pendingMultiplier.toLocaleString('it-IT')} ×`
+                                {activeCatalogMultiplier !== null
+                                  ? `${activeCatalogMultiplier.toLocaleString('it-IT')} ×`
                                   : isKg
                                   ? 'Al kg'
                                   : inCartCount > 0
@@ -3505,54 +3946,200 @@ export function PuntoCassaApp({
             </div>
           </section>
 
-          {/* CENTER DOCKED PANEL: Tastiera Prezzo e Q.tà (+3 cm larghezza) */}
-          <aside
-            aria-label="Tastiera prezzo libero"
-            className="hidden md:flex md:w-[318px] lg:w-[338px] xl:w-[358px] shrink-0 border-l border-stone-200 bg-white flex-col overflow-hidden"
-          >
-            <InlinePriceKeypad
-              activeCategory={selectedCategory}
-              vatMode={storeSettings.vatMode}
-              pendingMultiplier={pendingMultiplier}
-              onMultiplierChange={setPendingMultiplier}
-              onOpenMultiplyProduct={(mult) => setMultiplyModalMultiplier(mult)}
-              onAddCustomItem={handleAddCustomPriceItem}
-            />
-          </aside>
+          {isDualOperatorMode ? (
+            <>
+              {/* Medium Tablets (md only): active station keypad + receipt */}
+              <aside
+                aria-label={`Tastiera Operatore ${activeCatalogStation}`}
+                className="hidden md:flex lg:hidden md:w-[270px] shrink-0 border-l border-stone-200 bg-white flex-col overflow-hidden"
+              >
+                <InlinePriceKeypad
+                  compact
+                  accentColor={activeCatalogStation === 1 ? 'orange' : 'blue'}
+                  operatorLabel={`Tastiera ${activeCatalogStation} · Op. ${activeCatalogStation}`}
+                  activeCategory={selectedCategory}
+                  vatMode={storeSettings.vatMode}
+                  pendingMultiplier={
+                    activeCatalogStation === 1 ? pendingMultiplier : pendingMultiplier2
+                  }
+                  onMultiplierChange={
+                    activeCatalogStation === 1
+                      ? setPendingMultiplier
+                      : setPendingMultiplier2
+                  }
+                  onOpenMultiplyProduct={(mult) =>
+                    setMultiplyModalTarget({
+                      station: activeCatalogStation,
+                      multiplier: mult,
+                    })
+                  }
+                  onAddCustomItem={(payload) =>
+                    handleAddCustomPriceItem(payload, activeCatalogStation)
+                  }
+                />
+              </aside>
+              <aside
+                aria-label={`Scontrino attivo ${activeCatalogStation}`}
+                className="hidden md:flex lg:hidden md:w-[240px] shrink-0 border-l border-stone-200 bg-white flex-col overflow-hidden"
+              >
+                {renderReceiptPanel(false, activeCatalogStation, true)}
+              </aside>
 
-          {/* RIGHT COLUMN: Scontrino Attivo (Landscape / Tablet md+) */}
-          <aside
-            aria-label="Scontrino attivo"
-            className="hidden md:flex md:w-[250px] lg:w-[310px] xl:w-[355px] shrink-0 border-l border-stone-200 bg-white flex-col overflow-hidden"
-          >
-            {renderReceiptPanel(false)}
-          </aside>
+              {/* Desktop / Wide Screens (lg+): Dual Simultaneous Keypads & Receipts */}
+              <aside
+                aria-label="Tastiera Operatore 1"
+                className="hidden lg:flex lg:w-[205px] xl:w-[240px] 2xl:w-[270px] shrink-0 border-l border-stone-200 bg-white flex-col overflow-hidden"
+              >
+                <InlinePriceKeypad
+                  compact
+                  accentColor="orange"
+                  operatorLabel="Tastiera 1 · Op. 1"
+                  activeCategory={selectedCategory}
+                  vatMode={storeSettings.vatMode}
+                  pendingMultiplier={pendingMultiplier}
+                  onMultiplierChange={setPendingMultiplier}
+                  onOpenMultiplyProduct={(mult) =>
+                    setMultiplyModalTarget({ station: 1, multiplier: mult })
+                  }
+                  onAddCustomItem={(payload) => handleAddCustomPriceItem(payload, 1)}
+                />
+              </aside>
+              <aside
+                aria-label="Scontrino attivo 1"
+                className="hidden lg:flex lg:w-[215px] xl:w-[258px] 2xl:w-[295px] shrink-0 border-l border-stone-200 bg-white flex-col overflow-hidden"
+              >
+                {renderReceiptPanel(false, 1, true)}
+              </aside>
+
+              <aside
+                aria-label="Tastiera Operatore 2"
+                className="hidden lg:flex lg:w-[205px] xl:w-[240px] 2xl:w-[270px] shrink-0 border-l-2 border-stone-300 bg-white flex-col overflow-hidden"
+              >
+                <InlinePriceKeypad
+                  compact
+                  accentColor="blue"
+                  operatorLabel="Tastiera 2 · Op. 2"
+                  activeCategory={selectedCategory}
+                  vatMode={storeSettings.vatMode}
+                  pendingMultiplier={pendingMultiplier2}
+                  onMultiplierChange={setPendingMultiplier2}
+                  onOpenMultiplyProduct={(mult) =>
+                    setMultiplyModalTarget({ station: 2, multiplier: mult })
+                  }
+                  onAddCustomItem={(payload) => handleAddCustomPriceItem(payload, 2)}
+                />
+              </aside>
+              <aside
+                aria-label="Scontrino attivo 2"
+                className="hidden lg:flex lg:w-[215px] xl:w-[258px] 2xl:w-[295px] shrink-0 border-l border-stone-200 bg-white flex-col overflow-hidden"
+              >
+                {renderReceiptPanel(false, 2, true)}
+              </aside>
+            </>
+          ) : (
+            <>
+              {/* Single-Operator Center Docked Keypad */}
+              <aside
+                aria-label="Tastiera prezzo libero"
+                className="hidden md:flex md:w-[318px] lg:w-[338px] xl:w-[358px] shrink-0 border-l border-stone-200 bg-white flex-col overflow-hidden"
+              >
+                <InlinePriceKeypad
+                  accentColor="orange"
+                  activeCategory={selectedCategory}
+                  vatMode={storeSettings.vatMode}
+                  pendingMultiplier={pendingMultiplier}
+                  onMultiplierChange={setPendingMultiplier}
+                  onOpenMultiplyProduct={(mult) =>
+                    setMultiplyModalTarget({ station: 1, multiplier: mult })
+                  }
+                  onAddCustomItem={(payload) => handleAddCustomPriceItem(payload, 1)}
+                />
+              </aside>
+
+              {/* Single-Operator Active Receipt */}
+              <aside
+                aria-label="Scontrino attivo"
+                className="hidden md:flex md:w-[250px] lg:w-[310px] xl:w-[355px] shrink-0 border-l border-stone-200 bg-white flex-col overflow-hidden"
+              >
+                {renderReceiptPanel(false, 1, false)}
+              </aside>
+            </>
+          )}
 
           {/* Mobile Sticky Bottom Bar (< md) */}
-          <div className="md:hidden fixed bottom-0 left-0 right-0 z-30 p-3 bg-white/95 backdrop-blur-md border-t border-stone-200 flex items-center justify-between gap-3">
-            <div>
-              <span className="block text-xs text-stone-500 font-medium">
-                Scontrino ({cart.length} {cart.length === 1 ? 'riga' : 'righe'})
+          <div className="md:hidden fixed bottom-0 left-0 right-0 z-30 p-2.5 bg-white/95 backdrop-blur-md border-t border-stone-200 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <span className="block text-[11px] text-stone-500 font-semibold truncate">
+                {isDualOperatorMode ? `Scontrino ${activeCatalogStation}` : 'Scontrino'} (
+                {(activeCatalogStation === 1 ? cart : cart2).length}{' '}
+                {(activeCatalogStation === 1 ? cart : cart2).length === 1
+                  ? 'riga'
+                  : 'righe'}
+                )
               </span>
-              <span className="font-mono-num text-xl font-extrabold text-stone-900">
-                {formatCurrency(totals.totalGross)}
+              <span className="font-mono-num text-lg font-extrabold text-stone-900">
+                {formatCurrency(
+                  (activeCatalogStation === 1 ? totals : totals2).totalGross
+                )}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setMobileCartOpen(true)}
-              className="h-12 px-5 rounded-xl bg-orange-700 hover:bg-orange-800 text-white text-sm font-bold flex items-center gap-2 active:scale-[0.98] transition-all"
-            >
-              <ShoppingBag className="w-4 h-4" />
-              <span>Apri Scontrino</span>
-            </button>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {isDualOperatorMode && (
+                <div className="inline-flex items-center p-0.5 rounded-xl bg-stone-100 border border-stone-200">
+                  <button
+                    type="button"
+                    onClick={() => setActiveCatalogStation(1)}
+                    className={`h-9 px-2.5 rounded-lg text-xs font-extrabold ${
+                      activeCatalogStation === 1
+                        ? 'bg-orange-700 text-white'
+                        : 'text-stone-600'
+                    }`}
+                  >
+                    1
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveCatalogStation(2)}
+                    className={`h-9 px-2.5 rounded-lg text-xs font-extrabold ${
+                      activeCatalogStation === 2
+                        ? 'bg-sky-700 text-white'
+                        : 'text-stone-600'
+                    }`}
+                  >
+                    2
+                  </button>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setMobileCartOpen(true)}
+                className={`h-11 px-4 rounded-xl text-white text-xs font-bold flex items-center gap-1.5 active:scale-[0.98] transition-all ${
+                  isDualOperatorMode && activeCatalogStation === 2
+                    ? 'bg-sky-700 hover:bg-sky-800'
+                    : 'bg-orange-700 hover:bg-orange-800'
+                }`}
+              >
+                <ShoppingBag className="w-4 h-4" />
+                <span>
+                  {isDualOperatorMode
+                    ? `Scontrino ${activeCatalogStation}`
+                    : 'Apri Scontrino'}
+                </span>
+              </button>
+            </div>
           </div>
 
           {/* Mobile Slide-Over Receipt Drawer (< md) */}
           {mobileCartOpen && (
             <div className="md:hidden fixed inset-0 z-50 flex justify-end bg-stone-950/50 backdrop-blur-xs">
               <div className="w-full max-w-md h-full bg-white shadow-2xl flex flex-col overflow-hidden">
-                {renderReceiptPanel(true)}
+                {renderReceiptPanel(
+                  true,
+                  isDualOperatorMode ? activeCatalogStation : 1,
+                  false
+                )}
               </div>
             </div>
           )}
@@ -3659,10 +4246,12 @@ export function PuntoCassaApp({
 
       <DiscountModal
         isOpen={isDiscountOpen}
-        subtotalGross={totals.subtotalGross}
-        currentDiscount={discount}
+        subtotalGross={
+          discountStation === 1 ? totals.subtotalGross : totals2.subtotalGross
+        }
+        currentDiscount={discountStation === 1 ? discount : discount2}
         onApply={(newDiscount) => {
-          setDiscount(newDiscount);
+          setStationDiscount(discountStation, newDiscount);
           setIsDiscountOpen(false);
         }}
         onClose={() => setIsDiscountOpen(false)}
@@ -3670,18 +4259,28 @@ export function PuntoCassaApp({
 
       <PaymentMethodModal
         isOpen={isPaymentMethodOpen}
-        totalGross={totals.totalGross}
+        totalGross={
+          paymentMethodStation === 1 ? totals.totalGross : totals2.totalGross
+        }
         isBusy={sessionActionPending}
         onSelectDirectMethod={(method, cashReceived, changeGiven, codiceLotteria) => {
           setIsPaymentMethodOpen(false);
-          finalizeReceipt(method, cashReceived, changeGiven, codiceLotteria);
+          finalizeReceipt(
+            method,
+            cashReceived,
+            changeGiven,
+            codiceLotteria,
+            paymentMethodStation
+          );
         }}
         onSelectCashWithChange={() => {
           setIsPaymentMethodOpen(false);
+          setCashOpenStation(paymentMethodStation);
           setIsCashOpen(true);
         }}
         onProceedToInvoice={(method) => {
           setIsPaymentMethodOpen(false);
+          setInvoiceFlowStation(paymentMethodStation);
           setInvoiceFlowMethod(method);
         }}
         onClose={() => setIsPaymentMethodOpen(false)}
@@ -3689,8 +4288,10 @@ export function PuntoCassaApp({
 
       <FatturaModal
         isOpen={invoiceFlowMethod !== null}
-        items={cart}
-        discountAmount={totals.discountAmount}
+        items={invoiceFlowStation === 1 ? cart : cart2}
+        discountAmount={
+          invoiceFlowStation === 1 ? totals.discountAmount : totals2.discountAmount
+        }
         paymentMethod={invoiceFlowMethod || 'Contanti'}
         storeSettings={storeSettings}
         rubricaClienti={rubricaClienti}
@@ -3703,35 +4304,70 @@ export function PuntoCassaApp({
 
       <CashPaymentModal
         isOpen={isCashOpen}
-        totalGross={totals.totalGross}
+        totalGross={cashOpenStation === 1 ? totals.totalGross : totals2.totalGross}
         onConfirm={(cashReceived, changeGiven) =>
-          finalizeReceipt('Contanti', cashReceived, changeGiven)
+          finalizeReceipt('Contanti', cashReceived, changeGiven, undefined, cashOpenStation)
         }
         onClose={() => setIsCashOpen(false)}
       />
 
       <ComandaModal
         isOpen={isComandaOpen}
-        items={comandaModalPayload?.items ?? cart}
+        items={
+          comandaModalPayload?.items ?? (comandaModalStation === 1 ? cart : cart2)
+        }
         nextProgressiveNumber={
-          comandaModalPayload?.progressiveNumber ?? nextProgressiveNumber
+          comandaModalPayload?.progressiveNumber ??
+          (comandaModalStation === 1
+            ? nextProgressiveNumber
+            : station2ProgressivePreview)
         }
         storeSettings={comandaModalPayload?.storeSettings ?? storeSettings}
         comandaPrinter={activeConnections.comandaPrinter}
-        orderNumber={comandaModalPayload?.orderNumber ?? resolvedComandaOrderNumber}
+        orderNumber={
+          comandaModalPayload?.orderNumber ??
+          (comandaModalStation === 1
+            ? resolvedComandaOrderNumber
+            : resolvedComandaOrderNumber2)
+        }
         deliveryMode={
-          comandaModalPayload?.deliveryMode ?? primaryComandaMeta?.deliveryMode
+          comandaModalPayload?.deliveryMode ??
+          (comandaModalStation === 1
+            ? primaryComandaMeta?.deliveryMode
+            : primaryComandaMeta2?.deliveryMode)
         }
         tableNumber={
-          comandaModalPayload?.tableNumber ?? primaryComandaMeta?.tableNumber
+          comandaModalPayload?.tableNumber ??
+          (comandaModalStation === 1
+            ? primaryComandaMeta?.tableNumber
+            : primaryComandaMeta2?.tableNumber)
         }
-        pickupDate={comandaModalPayload?.pickupDate ?? primaryComandaMeta?.pickupDate}
-        pickupTime={comandaModalPayload?.pickupTime ?? primaryComandaMeta?.pickupTime}
+        pickupDate={
+          comandaModalPayload?.pickupDate ??
+          (comandaModalStation === 1
+            ? primaryComandaMeta?.pickupDate
+            : primaryComandaMeta2?.pickupDate)
+        }
+        pickupTime={
+          comandaModalPayload?.pickupTime ??
+          (comandaModalStation === 1
+            ? primaryComandaMeta?.pickupTime
+            : primaryComandaMeta2?.pickupTime)
+        }
         customerName={
-          comandaModalPayload?.customerName ?? primaryComandaMeta?.customerName
+          comandaModalPayload?.customerName ??
+          (comandaModalStation === 1
+            ? primaryComandaMeta?.customerName
+            : primaryComandaMeta2?.customerName)
         }
-        totalAmount={comandaModalPayload?.totalAmount ?? resolvedComandaTotal}
-        subtotalAmount={comandaModalPayload?.subtotalAmount ?? totals.subtotalGross}
+        totalAmount={
+          comandaModalPayload?.totalAmount ??
+          (comandaModalStation === 1 ? resolvedComandaTotal : resolvedComandaTotal2)
+        }
+        subtotalAmount={
+          comandaModalPayload?.subtotalAmount ??
+          (comandaModalStation === 1 ? totals.subtotalGross : totals2.subtotalGross)
+        }
         initialFeedback={comandaModalInitialFeedback}
         autoSystemPrint={comandaModalAutoSystemPrint}
         onClose={() => {
@@ -3753,8 +4389,18 @@ export function PuntoCassaApp({
       <CustomPriceKeypadModal
         isOpen={isCustomPriceOpen}
         vatMode={storeSettings.vatMode}
-        onOpenMultiplyProduct={(mult) => setMultiplyModalMultiplier(mult)}
-        onConfirm={handleAddCustomPriceItem}
+        onOpenMultiplyProduct={(mult) =>
+          setMultiplyModalTarget({
+            station: isDualOperatorMode ? activeCatalogStation : 1,
+            multiplier: mult,
+          })
+        }
+        onConfirm={(payload) =>
+          handleAddCustomPriceItem(
+            payload,
+            isDualOperatorMode ? activeCatalogStation : 1
+          )
+        }
         onClose={() => setIsCustomPriceOpen(false)}
       />
 
@@ -3798,11 +4444,16 @@ export function PuntoCassaApp({
       />
 
       <MultiplyProductModal
-        isOpen={multiplyModalMultiplier !== null}
-        multiplier={multiplyModalMultiplier ?? 1}
+        isOpen={multiplyModalTarget !== null}
+        multiplier={multiplyModalTarget?.multiplier ?? 1}
         products={products}
-        onSelectProduct={handleMultiplyStoredProduct}
-        onClose={() => setMultiplyModalMultiplier(null)}
+        onSelectProduct={(prod, mult) => {
+          if (multiplyModalTarget) {
+            handleMultiplyStoredProduct(prod, mult, multiplyModalTarget.station);
+            setActiveCatalogStation(multiplyModalTarget.station);
+          }
+        }}
+        onClose={() => setMultiplyModalTarget(null)}
       />
 
       <PaymentDispatchModal
@@ -3872,10 +4523,10 @@ export function PuntoCassaApp({
       <VoidReceiptModal
         isOpen={isVoidModalOpen}
         todayReceipts={todayReceipts}
-        hasActiveCartItems={cart.length > 0}
-        activeCartTotal={totals.totalGross}
-        activeCartCount={cart.length}
-        onVoidActiveCart={handleClearCart}
+        hasActiveCartItems={(voidModalStation === 1 ? cart : cart2).length > 0}
+        activeCartTotal={(voidModalStation === 1 ? totals : totals2).totalGross}
+        activeCartCount={(voidModalStation === 1 ? cart : cart2).length}
+        onVoidActiveCart={() => handleClearCart(voidModalStation)}
         onVoidIssuedReceipt={(receipt) => handleVoidReceipt(receipt.id)}
         onClose={() => setIsVoidModalOpen(false)}
       />
@@ -3894,153 +4545,172 @@ export function PuntoCassaApp({
         onClose={() => setIsScaleOcrOpen(false)}
       />
 
-      {!activeReceiptModal && !isComandaOpen && cart.length > 0 && (
-        <div className="pos-print-active-receipt">
-          <div id="printable-area" className="font-mono-num text-xs text-black">
-            <div className="text-center border-b border-dashed border-black pb-2 mb-2">
-              <p className="font-sans text-sm font-extrabold">
-                {storeSettings.storeName}
-              </p>
-              <p className="text-[11px] font-sans whitespace-pre-line">
-                {storeSettings.address}
-              </p>
-              <p className="text-[11px]">{storeSettings.vatNumber}</p>
-              {storeSettings.phone && (
-                <p className="text-[11px] font-sans">{storeSettings.phone}</p>
-              )}
-              <p className="text-[11px] font-bold mt-1.5">
-                SCONTRINO #{String(nextProgressiveNumber).padStart(3, '0')}
-              </p>
-              <p className="text-[11px]">
-                {new Date().toLocaleString('it-IT', {
-                  day: '2-digit',
-                  month: '2-digit',
-                  year: 'numeric',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })}
-              </p>
-              {activeLoadedComande.length > 0 && (
-                <div className="text-[11px] font-bold mt-1 space-y-0.5">
-                  <p>
-                    {activeLoadedComande
-                      .map((cmd) => {
-                        const parts = [`Comanda #${cmd.orderNumber}`];
-                        if (cmd.tableNumber !== undefined) {
-                          parts.push(`Tavolo n. ${cmd.tableNumber}`);
-                        } else if (cmd.deliveryMode) {
-                          parts.push(
-                            cmd.deliveryMode === 'tavolo' ? 'Tavolo' : 'Asporto'
-                          );
-                        }
-                        if (cmd.pickupTime) {
-                          parts.push(
-                            cmd.pickupTime.toUpperCase() === 'SUBITO'
-                              ? 'Ritiro SUBITO'
-                              : `Ritiro ore ${cmd.pickupTime}`
-                          );
-                        }
-                        return parts.join(' · ');
-                      })
-                      .join(' | ')}
+      {!activeReceiptModal &&
+        !isComandaOpen &&
+        (printPreviewStation === 1 ? cart : cart2).length > 0 && (() => {
+          const printCart = printPreviewStation === 1 ? cart : cart2;
+          const printTotals = printPreviewStation === 1 ? totals : totals2;
+          const printProg =
+            printPreviewStation === 1
+              ? nextProgressiveNumber
+              : station2ProgressivePreview;
+          const printComande =
+            printPreviewStation === 1 ? activeLoadedComande : activeLoadedComande2;
+          const printOrderNum =
+            printPreviewStation === 1
+              ? resolvedComandaOrderNumber
+              : resolvedComandaOrderNumber2;
+          const printOrderTotal =
+            printPreviewStation === 1 ? resolvedComandaTotal : resolvedComandaTotal2;
+
+          return (
+            <div className="pos-print-active-receipt">
+              <div id="printable-area" className="font-mono-num text-xs text-black">
+                <div className="text-center border-b border-dashed border-black pb-2 mb-2">
+                  <p className="font-sans text-sm font-extrabold">
+                    {storeSettings.storeName}
                   </p>
-                  <div className="flex justify-center pt-1">
-                    <OrderBarcode
-                      orderNumber={resolvedComandaOrderNumber}
-                      total={resolvedComandaTotal}
-                      subtotal={totals.subtotalGross}
-                      compact
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="space-y-1.5 border-b border-dashed border-black pb-2 mb-2">
-              {cart.map((item) => {
-                const lineTotal = calculateLineTotal(
-                  item.unit,
-                  item.unitPrice,
-                  item.quantityOrGrams
-                );
-                return (
-                  <div key={item.lineId}>
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="font-sans font-semibold">{item.name}</span>
-                      <span className="font-bold shrink-0">
-                        {formatCurrency(lineTotal)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span>
-                        {formatWeightOrQty(item.unit, item.quantityOrGrams)} ×{' '}
-                        {formatCurrency(item.unitPrice)}/{item.unit}
-                      </span>
-                      <span>{isVentilated ? 'IVA VI' : `IVA ${item.vatRate}%`}</span>
-                    </div>
-                    {item.notes.length > 0 && (
-                      <p className="text-[11px] font-sans italic">
-                        Note: {item.notes.join(', ')}
+                  <p className="text-[11px] font-sans whitespace-pre-line">
+                    {storeSettings.address}
+                  </p>
+                  <p className="text-[11px]">{storeSettings.vatNumber}</p>
+                  {storeSettings.phone && (
+                    <p className="text-[11px] font-sans">{storeSettings.phone}</p>
+                  )}
+                  <p className="text-[11px] font-bold mt-1.5">
+                    SCONTRINO #{String(printProg).padStart(3, '0')}
+                  </p>
+                  <p className="text-[11px]">
+                    {new Date().toLocaleString('it-IT', {
+                      day: '2-digit',
+                      month: '2-digit',
+                      year: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </p>
+                  {printComande.length > 0 && (
+                    <div className="text-[11px] font-bold mt-1 space-y-0.5">
+                      <p>
+                        {printComande
+                          .map((cmd) => {
+                            const parts = [`Comanda #${cmd.orderNumber}`];
+                            if (cmd.tableNumber !== undefined) {
+                              parts.push(`Tavolo n. ${cmd.tableNumber}`);
+                            } else if (cmd.deliveryMode) {
+                              parts.push(
+                                cmd.deliveryMode === 'tavolo' ? 'Tavolo' : 'Asporto'
+                              );
+                            }
+                            if (cmd.pickupTime) {
+                              parts.push(
+                                cmd.pickupTime.toUpperCase() === 'SUBITO'
+                                  ? 'Ritiro SUBITO'
+                                  : `Ritiro ore ${cmd.pickupTime}`
+                              );
+                            }
+                            return parts.join(' · ');
+                          })
+                          .join(' | ')}
                       </p>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+                      <div className="flex justify-center pt-1">
+                        <OrderBarcode
+                          orderNumber={printOrderNum}
+                          total={printOrderTotal}
+                          subtotal={printTotals.subtotalGross}
+                          compact
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
 
-            <div className="space-y-1 border-b border-dashed border-black pb-2 mb-2">
-              {(totals.discountAmount > 0 ||
-                Math.abs(totals.roundingAdjustment) >= 0.005) && (
-                <div className="flex justify-between">
-                  <span>Subtotale</span>
-                  <span>{formatCurrency(totals.subtotalGross)}</span>
+                <div className="space-y-1.5 border-b border-dashed border-black pb-2 mb-2">
+                  {printCart.map((item) => {
+                    const lineTotal = calculateLineTotal(
+                      item.unit,
+                      item.unitPrice,
+                      item.quantityOrGrams
+                    );
+                    return (
+                      <div key={item.lineId}>
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-sans font-semibold">{item.name}</span>
+                          <span className="font-bold shrink-0">
+                            {formatCurrency(lineTotal)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span>
+                            {formatWeightOrQty(item.unit, item.quantityOrGrams)} ×{' '}
+                            {formatCurrency(item.unitPrice)}/{item.unit}
+                          </span>
+                          <span>{isVentilated ? 'IVA VI' : `IVA ${item.vatRate}%`}</span>
+                        </div>
+                        {item.notes.length > 0 && (
+                          <p className="text-[11px] font-sans italic">
+                            Note: {item.notes.join(', ')}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
-              )}
-              {totals.discountAmount > 0 && (
-                <div className="flex justify-between font-semibold">
-                  <span>{totals.discountLabel || 'Sconto'}</span>
-                  <span>-{formatCurrency(totals.discountAmount)}</span>
+
+                <div className="space-y-1 border-b border-dashed border-black pb-2 mb-2">
+                  {(printTotals.discountAmount > 0 ||
+                    Math.abs(printTotals.roundingAdjustment) >= 0.005) && (
+                    <div className="flex justify-between">
+                      <span>Subtotale</span>
+                      <span>{formatCurrency(printTotals.subtotalGross)}</span>
+                    </div>
+                  )}
+                  {printTotals.discountAmount > 0 && (
+                    <div className="flex justify-between font-semibold">
+                      <span>{printTotals.discountLabel || 'Sconto'}</span>
+                      <span>-{formatCurrency(printTotals.discountAmount)}</span>
+                    </div>
+                  )}
+                  {Math.abs(printTotals.roundingAdjustment) >= 0.005 && (
+                    <div className="flex justify-between text-[11px]">
+                      <span>Arrotondamento 5 cent</span>
+                      <span>
+                        {printTotals.roundingAdjustment > 0 ? '+' : ''}
+                        {formatCurrency(printTotals.roundingAdjustment)}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex justify-between text-base font-extrabold pt-1">
+                    <span>TOTALE</span>
+                    <span>{formatCurrency(printTotals.totalGross)}</span>
+                  </div>
                 </div>
-              )}
-              {Math.abs(totals.roundingAdjustment) >= 0.005 && (
-                <div className="flex justify-between text-[11px]">
-                  <span>Arrotondamento 5 cent</span>
-                  <span>
-                    {totals.roundingAdjustment > 0 ? '+' : ''}
-                    {formatCurrency(totals.roundingAdjustment)}
-                  </span>
-                </div>
-              )}
-              <div className="flex justify-between text-base font-extrabold pt-1">
-                <span>TOTALE</span>
-                <span>{formatCurrency(totals.totalGross)}</span>
+
+                {isVentilated ? (
+                  <p className="text-[10px] mb-2">
+                    Aliquota: VI (Ventilazione IVA) — {formatCurrency(printTotals.totalGross)}
+                  </p>
+                ) : (
+                  <div className="mb-2 text-[10px]">
+                    {printTotals.vatBreakdown.map((row) => (
+                      <div key={row.rate} className="flex justify-between">
+                        <span>IVA {row.rate}%</span>
+                        <span>
+                          {formatCurrency(row.net)} + {formatCurrency(row.vat)} ={' '}
+                          {formatCurrency(row.gross)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <p className="text-center font-sans text-[11px] border-t border-dashed border-black pt-2">
+                  {storeSettings.receiptFooter}
+                </p>
               </div>
             </div>
-
-            {isVentilated ? (
-              <p className="text-[10px] mb-2">
-                Aliquota: VI (Ventilazione IVA) — {formatCurrency(totals.totalGross)}
-              </p>
-            ) : (
-              <div className="mb-2 text-[10px]">
-                {totals.vatBreakdown.map((row) => (
-                  <div key={row.rate} className="flex justify-between">
-                    <span>IVA {row.rate}%</span>
-                    <span>
-                      {formatCurrency(row.net)} + {formatCurrency(row.vat)} ={' '}
-                      {formatCurrency(row.gross)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <p className="text-center font-sans text-[11px] border-t border-dashed border-black pt-2">
-              {storeSettings.receiptFooter}
-            </p>
-          </div>
-        </div>
-      )}
+          );
+        })()}
     </div>
   );
 }
