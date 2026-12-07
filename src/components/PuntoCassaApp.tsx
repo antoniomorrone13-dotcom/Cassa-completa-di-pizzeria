@@ -1191,7 +1191,21 @@ export function PuntoCassaApp({
     }
     consumedComandaIdsRef.current.add(targetOrder.id);
 
-    const targetStation = activeCatalogStationRef.current;
+    const explicitStation = isWrapper
+      ? (pendingComanda as PendingComandaTransfer).targetStation
+      : undefined;
+    const targetStation: StationId =
+      explicitStation === 2 || explicitStation === 1
+        ? explicitStation
+        : activeCatalogStationRef.current;
+
+    if (explicitStation === 2) {
+      setIsDualOperatorMode(true);
+    }
+    if (explicitStation === 1 || explicitStation === 2) {
+      setActiveCatalogStation(targetStation);
+    }
+
     const comanda = convertOrderReceiptToLoadedComanda(targetOrder, products);
     if (comanda.items.length > 0) {
       const stamp = Date.now();
@@ -1229,7 +1243,7 @@ export function PuntoCassaApp({
       setActiveTab('cassa');
       setCheckoutError(null);
 
-      const insertedMsg = `Comanda #${comanda.orderNumber} inserita nello Scontrino ${targetStation}`;
+      const insertedMsg = `Comanda #${comanda.orderNumber} inserita in Operatore ${targetStation} (Scontrino ${targetStation})`;
       if (typeof window !== 'undefined' && window.innerWidth < 768) {
         setMobileCartOpen(true);
       }

@@ -69,6 +69,8 @@ interface CartPanelProps {
   latestReceipt: OrderReceipt | null;
   onResetReceipt: () => void;
   autoGoToCassa?: boolean;
+  onAfterPrintComanda?: (receipt: OrderReceipt) => void;
+  onRequestSendToCassa?: (receipt: OrderReceipt) => void;
   pauseBackgroundTimers?: boolean;
   isDrawer?: boolean;
   onCloseDrawer?: () => void;
@@ -109,6 +111,8 @@ export function CartPanel({
   latestReceipt,
   onResetReceipt,
   autoGoToCassa = false,
+  onAfterPrintComanda,
+  onRequestSendToCassa,
   pauseBackgroundTimers = false,
   isDrawer = false,
   onCloseDrawer,
@@ -483,6 +487,10 @@ export function CartPanel({
         'Stampa diretta bloccata dal browser in questa vista: usa "Scarica ricevuta" o "Copia testo".'
       );
     }
+
+    if (latestReceipt && autoGoToCassa && onAfterPrintComanda) {
+      onAfterPrintComanda(latestReceipt);
+    }
   };
 
   const handleDownloadHtmlReceipt = () => {
@@ -679,6 +687,16 @@ export function CartPanel({
               Nuova comanda
             </button>
           </div>
+
+          {autoGoToCassa && onRequestSendToCassa && (
+            <button
+              type="button"
+              onClick={() => onRequestSendToCassa(latestReceipt)}
+              className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-orange-700 hover:bg-orange-800 text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap"
+            >
+              <span>Aggiungi a Scontrino e Vai in Cassa</span>
+            </button>
+          )}
 
           <div className="grid grid-cols-2 gap-2">
             <button

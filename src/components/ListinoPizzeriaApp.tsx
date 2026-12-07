@@ -12,11 +12,13 @@ import {
   MessageSquare,
   Phone,
   Plus,
+  Printer,
   QrCode,
   Search,
   ShoppingBag,
   SlidersHorizontal,
   Unlock,
+  UserCheck,
   Utensils,
   X,
 } from 'lucide-react';
@@ -292,7 +294,7 @@ export interface ListinoPizzeriaAppProps {
   onSwitchToCassa?: () => void;
   onComandaClosedToCassa?: (
     order: OrderReceipt,
-    options?: { autoPrint?: boolean }
+    options?: { autoPrint?: boolean; targetStation?: 1 | 2 }
   ) => void;
 }
 
@@ -353,9 +355,13 @@ export function ListinoPizzeriaApp({
   const [isManagerUnlocked, setIsManagerUnlocked] = useState(false);
   const [heroImgError, setHeroImgError] = useState(false);
 
+  const [pendingOperatorModalOrder, setPendingOperatorModalOrder] =
+    useState<OrderReceipt | null>(null);
+
   const isEditingSelection =
     activeModalItem !== null ||
     orderEditorState.isOpen ||
+    pendingOperatorModalOrder !== null ||
     cartItems.length > 0 ||
     isManagerOpen;
   const isEditingSelectionRef = useRef<boolean>(isEditingSelection);
@@ -1013,7 +1019,15 @@ export function ListinoPizzeriaApp({
       setOrdersSyncError(err);
     });
     if (onComandaClosedToCassa && !isStandalonePizzeriaApp) {
-      onComandaClosedToCassa(receipt, { autoPrint: true });
+      flushSync(() => {
+        setPrintTargetReceipt(receipt);
+      });
+      try {
+        window.print();
+      } catch {
+        // Ignore blocked print inside sandboxed iframe
+      }
+      setPendingOperatorModalOrder(receipt);
     }
     return receipt;
   };
@@ -1054,8 +1068,15 @@ export function ListinoPizzeriaApp({
       setOrdersSyncError(err);
     });
     if (onComandaClosedToCassa && !isStandalonePizzeriaApp) {
-      setSubRegistryView(null);
-      onComandaClosedToCassa(updated, { autoPrint: true });
+      flushSync(() => {
+        setPrintTargetReceipt(updated);
+      });
+      try {
+        window.print();
+      } catch {
+        // Ignore blocked print inside sandboxed iframe
+      }
+      setPendingOperatorModalOrder(updated);
     }
   };
 
@@ -1882,8 +1903,15 @@ export function ListinoPizzeriaApp({
               onSendOrderToCassa={
                 onComandaClosedToCassa && !isStandalonePizzeriaApp
                   ? (order) => {
-                      setIsManagerOpen(false);
-                      onComandaClosedToCassa(order, { autoPrint: true });
+                      flushSync(() => {
+                        setPrintTargetReceipt(order);
+                      });
+                      try {
+                        window.print();
+                      } catch {
+                        // Ignore blocked print inside sandboxed iframe
+                      }
+                      setPendingOperatorModalOrder(order);
                     }
                   : undefined
               }
@@ -2078,6 +2106,16 @@ export function ListinoPizzeriaApp({
                   latestReceipt={latestReceipt}
                   onResetReceipt={() => setLatestReceiptId(null)}
                   autoGoToCassa={Boolean(onComandaClosedToCassa && !isStandalonePizzeriaApp)}
+                  onAfterPrintComanda={(receipt) => {
+                    if (onComandaClosedToCassa && !isStandalonePizzeriaApp) {
+                      setPendingOperatorModalOrder(receipt);
+                    }
+                  }}
+                  onRequestSendToCassa={(receipt) => {
+                    if (onComandaClosedToCassa && !isStandalonePizzeriaApp) {
+                      setPendingOperatorModalOrder(receipt);
+                    }
+                  }}
                   pauseBackgroundTimers={isEditingSelection}
                 />
               </aside>
@@ -2215,6 +2253,18 @@ export function ListinoPizzeriaApp({
                 setIsMobileCartOpen(false);
               }}
               autoGoToCassa={Boolean(onComandaClosedToCassa && !isStandalonePizzeriaApp)}
+              onAfterPrintComanda={(receipt) => {
+                if (onComandaClosedToCassa && !isStandalonePizzeriaApp) {
+                  setIsMobileCartOpen(false);
+                  setPendingOperatorModalOrder(receipt);
+                }
+              }}
+              onRequestSendToCassa={(receipt) => {
+                if (onComandaClosedToCassa && !isStandalonePizzeriaApp) {
+                  setIsMobileCartOpen(false);
+                  setPendingOperatorModalOrder(receipt);
+                }
+              }}
               pauseBackgroundTimers={isEditingSelection}
               isDrawer
               onCloseDrawer={() => setIsMobileCartOpen(false)}
@@ -2257,6 +2307,154 @@ export function ListinoPizzeriaApp({
         onClose={() => setOrderEditorState({ isOpen: false, order: null })}
         onSaveOrder={handleSaveOrderFromEditor}
       />
+
+      {/* Operator Picker Modal after printing and before returning to Cassa */}
+      {pendingOperatorModalOrder && (
+        <div
+          className="fixed inset-0 z-[70] bg-zinc-950/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="operator-choice-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setPendingOperatorModalOrder(null);
+            }
+          }}
+        >
+          <div className="bg-white border border-zinc-200 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="px-5 py-4 border-b border-zinc-200 bg-zinc-50 flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-lg bg-orange-100 text-orange-800 flex items-center justify-center shrink-0 mt-0.5">
+                  <UserCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <p className="text-[11px] font-mono font-semibold text-zinc-500">
+                    Comanda #{pendingOperatorModalOrder.orderNumber} ·{' '}
+                    {formatEuro(pendingOperatorModalOrder.total)}
+                  </p>
+                  <h3
+                    id="operator-choice-title"
+                    className="font-display text-lg font-bold text-zinc-900 leading-snug"
+                  >
+                    A quale operatore aggiungere lo scontrino?
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingOperatorModalOrder(null)}
+                aria-label="Chiudi e resta nel listino"
+                className="p-1.5 rounded-lg text-zinc-500 hover:bg-zinc-200/70"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-xs text-zinc-700 space-y-1">
+                <div className="flex items-center justify-between gap-2 font-semibold text-zinc-900">
+                  <span>
+                    {pendingOperatorModalOrder.deliveryMode === 'tavolo'
+                      ? pendingOperatorModalOrder.tableNumber
+                        ? `Tavolo n. ${pendingOperatorModalOrder.tableNumber}`
+                        : 'Tavolo'
+                      : 'Asporto'}
+                    {pendingOperatorModalOrder.customerName
+                      ? ` · ${pendingOperatorModalOrder.customerName}`
+                      : ''}
+                  </span>
+                  <span className="font-mono tabular-nums">
+                    {pendingOperatorModalOrder.items.reduce(
+                      (s, it) => s + it.quantity,
+                      0
+                    )}{' '}
+                    art.
+                  </span>
+                </div>
+                {(pendingOperatorModalOrder.pickupDate ||
+                  pendingOperatorModalOrder.pickupTime) && (
+                  <p className="font-mono text-[11px] text-zinc-600">
+                    {[
+                      pendingOperatorModalOrder.pickupDate,
+                      pendingOperatorModalOrder.pickupTime
+                        ? pendingOperatorModalOrder.pickupTime.toUpperCase() ===
+                          'SUBITO'
+                          ? 'SUBITO'
+                          : `ore ${pendingOperatorModalOrder.pickupTime}`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const orderToSend = pendingOperatorModalOrder;
+                    setPendingOperatorModalOrder(null);
+                    setIsManagerOpen(false);
+                    setSubRegistryView(null);
+                    onComandaClosedToCassa?.(orderToSend, {
+                      autoPrint: false,
+                      targetStation: 1,
+                    });
+                  }}
+                  className="flex flex-col items-center justify-center gap-1 py-3.5 px-4 rounded-xl bg-orange-700 hover:bg-orange-800 text-white font-semibold transition-colors shadow-sm cursor-pointer"
+                >
+                  <span className="text-sm font-bold">Operatore 1</span>
+                  <span className="text-[11px] text-orange-100 font-medium">
+                    Aggiungi a Scontrino 1
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const orderToSend = pendingOperatorModalOrder;
+                    setPendingOperatorModalOrder(null);
+                    setIsManagerOpen(false);
+                    setSubRegistryView(null);
+                    onComandaClosedToCassa?.(orderToSend, {
+                      autoPrint: false,
+                      targetStation: 2,
+                    });
+                  }}
+                  className="flex flex-col items-center justify-center gap-1 py-3.5 px-4 rounded-xl bg-sky-700 hover:bg-sky-800 text-white font-semibold transition-colors shadow-sm cursor-pointer"
+                >
+                  <span className="text-sm font-bold">Operatore 2</span>
+                  <span className="text-[11px] text-sky-100 font-medium">
+                    Aggiungi a Scontrino 2
+                  </span>
+                </button>
+              </div>
+
+              <div className="pt-2 border-t border-zinc-200 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    handlePrintHistoricalOrder(pendingOperatorModalOrder)
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-50 text-xs font-semibold text-zinc-800 transition-colors"
+                >
+                  <Printer className="w-3.5 h-3.5 shrink-0" />
+                  <span>Ristampa comanda</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setPendingOperatorModalOrder(null)}
+                  className="px-3 py-2 rounded-lg text-xs font-medium text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 transition-colors"
+                >
+                  Resta nel Listino
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
 
     {/* Dedicated Print-Only Receipt Root */}

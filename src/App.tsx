@@ -42,6 +42,7 @@ type UnifiedAppMode = 'listino' | 'cassa';
 export interface PendingComandaTransfer {
   order: OrderReceipt;
   autoPrint?: boolean;
+  targetStation?: 1 | 2;
 }
 
 const PENDING_COMANDA_STORAGE_KEY = 'morrone_pending_comanda_cassa_v1';
@@ -96,6 +97,12 @@ function readStoredPendingComanda(): PendingComandaTransfer | null {
         return {
           order: maybeWrapper.order,
           autoPrint: maybeWrapper.autoPrint !== false,
+          targetStation:
+            maybeWrapper.targetStation === 2
+              ? 2
+              : maybeWrapper.targetStation === 1
+                ? 1
+                : undefined,
         };
       }
       const legacyOrder = parsed as OrderReceipt;
@@ -324,10 +331,14 @@ export default function App() {
   );
 
   const handleComandaClosedToCassa = useCallback(
-    (order: OrderReceipt, options?: { autoPrint?: boolean }) => {
+    (
+      order: OrderReceipt,
+      options?: { autoPrint?: boolean; targetStation?: 1 | 2 }
+    ) => {
       const transfer: PendingComandaTransfer = {
         order,
         autoPrint: options?.autoPrint ?? true,
+        targetStation: options?.targetStation,
       };
       try {
         window.localStorage.setItem(
