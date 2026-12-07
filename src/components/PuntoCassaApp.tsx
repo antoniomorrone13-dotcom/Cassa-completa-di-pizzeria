@@ -8,8 +8,10 @@ import {
   Check,
   CheckCircle2,
   ChefHat,
+  Clock,
   Edit3,
   ExternalLink,
+  FileText,
   Folder,
   FolderOpen,
   Loader2,
@@ -23,6 +25,7 @@ import {
   Printer,
   Scale,
   Search,
+  Settings,
   ShoppingBag,
   Trash2,
   Users,
@@ -210,6 +213,8 @@ export type PuntoCassaTab =
   | 'clienti'
   | 'impostazioni';
 
+type SettingsSubTab = 'generali' | 'storico' | 'fatture' | 'clienti';
+
 export interface PuntoCassaAppProps {
   initialTab?: PuntoCassaTab;
   onSwitchToListino?: () => void;
@@ -223,11 +228,32 @@ export function PuntoCassaApp({
   pendingComanda,
   onConsumePendingComanda,
 }: PuntoCassaAppProps = {}) {
-  const [activeTab, setActiveTab] = useState<PuntoCassaTab>(initialTab);
+  const [activeTab, setActiveTab] = useState<'cassa' | 'impostazioni'>(() =>
+    initialTab === 'cassa' ? 'cassa' : 'impostazioni'
+  );
+  const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>(() =>
+    initialTab === 'storico' || initialTab === 'fatture' || initialTab === 'clienti'
+      ? initialTab
+      : 'generali'
+  );
   const [, setOverdueDismissedTick] = useState<number>(0);
 
+  const openSettingsSection = useCallback((subTab: SettingsSubTab = 'generali') => {
+    setActiveTab('impostazioni');
+    setSettingsSubTab(subTab);
+  }, []);
+
   useEffect(() => {
-    setActiveTab(initialTab);
+    if (initialTab === 'cassa') {
+      setActiveTab('cassa');
+    } else {
+      setActiveTab('impostazioni');
+      if (initialTab === 'storico' || initialTab === 'fatture' || initialTab === 'clienti') {
+        setSettingsSubTab(initialTab);
+      } else {
+        setSettingsSubTab('generali');
+      }
+    }
   }, [initialTab]);
 
   // Cash register opening/closing session state backed by live Supabase sessioni_cassa + movimenti_cassa
@@ -769,7 +795,7 @@ export function PuntoCassaApp({
       isCustomPriceOpen ||
       isFolderManageMode ||
       confirmDeleteProductId ||
-      activeTab === 'impostazioni'
+      (activeTab === 'impostazioni' && settingsSubTab === 'generali')
   );
   const isEditingCassaCatalogRef = useRef<boolean>(isEditingCassaCatalog);
   isEditingCassaCatalogRef.current = isEditingCassaCatalog;
@@ -861,12 +887,13 @@ export function PuntoCassaApp({
 
   useEffect(() => {
     if (
-      (activeTab === 'storico' || activeTab === 'cassa') &&
+      (activeTab === 'cassa' ||
+        (activeTab === 'impostazioni' && settingsSubTab === 'storico')) &&
       !isEditingCassaCatalogRef.current
     ) {
       void refreshSupabaseData(true);
     }
-  }, [activeTab, refreshSupabaseData]);
+  }, [activeTab, settingsSubTab, refreshSupabaseData]);
 
   const activeCashSession = useMemo(
     () => computeActiveCashSessionSummary(openSession, supabaseMovements),
@@ -2066,7 +2093,7 @@ export function PuntoCassaApp({
       setStationComandeMeta(targetStation, {});
       setInvoiceFlowMethod(null);
       setMobileCartOpen(false);
-      setActiveTab('fatture');
+      openSettingsSection('fatture');
       const hasArubaCreds = hasValidArubaCredentials(loadArubaSdiSettings());
       setEpsonSuccessToast(
         hasArubaCreds
@@ -2718,7 +2745,7 @@ export function PuntoCassaApp({
               <p className="text-[11px] text-stone-500 mt-1 max-w-[200px]">
                 {showDualStations
                   ? `Usa la Tastiera ${station} oppure seleziona Op. ${station} nel catalogo.`
-                  : 'Seleziona i prodotti dal catalogo a sinistra per iniziare la vendita.'}
+                  : 'Seleziona i prodotti dal catalogo per iniziare la vendita.'}
               </p>
             </div>
           ) : (
@@ -3096,7 +3123,7 @@ export function PuntoCassaApp({
           </button>
         </div>
 
-        {/* Zone 2: Navigation Tabs */}
+        {/* Zone 2: Navigation Tabs (solo Cassa e Impostazioni) */}
         <nav
           aria-label="Navigazione principale"
           className="flex items-center gap-1 sm:gap-1.5 lg:gap-2 min-w-0 overflow-x-auto"
@@ -3104,7 +3131,7 @@ export function PuntoCassaApp({
           <button
             type="button"
             onClick={() => setActiveTab('cassa')}
-            className={`h-10 px-2.5 sm:px-3.5 lg:px-4 rounded-xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap shrink-0 ${
+            className={`h-10 px-3 sm:px-4 rounded-xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap shrink-0 ${
               activeTab === 'cassa'
                 ? 'bg-orange-700 text-white'
                 : 'text-stone-600 hover:bg-stone-100 hover:text-stone-900'
@@ -3114,47 +3141,15 @@ export function PuntoCassaApp({
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('storico')}
-            className={`h-10 px-2.5 sm:px-3.5 lg:px-4 rounded-xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap shrink-0 ${
-              activeTab === 'storico'
-                ? 'bg-orange-700 text-white'
-                : 'text-stone-600 hover:bg-stone-100 hover:text-stone-900'
-            }`}
-          >
-            Storico e Chiusura
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('fatture')}
-            className={`h-10 px-2.5 sm:px-3.5 lg:px-4 rounded-xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap shrink-0 ${
-              activeTab === 'fatture'
-                ? 'bg-orange-700 text-white'
-                : 'text-stone-600 hover:bg-stone-100 hover:text-stone-900'
-            }`}
-          >
-            Fatture ({issuedFatture.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('clienti')}
-            className={`h-10 px-2.5 sm:px-3.5 lg:px-4 rounded-xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap shrink-0 ${
-              activeTab === 'clienti'
-                ? 'bg-orange-700 text-white'
-                : 'text-stone-600 hover:bg-stone-100 hover:text-stone-900'
-            }`}
-          >
-            Clienti ({rubricaClienti.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('impostazioni')}
-            className={`h-10 px-2.5 sm:px-3.5 lg:px-4 rounded-xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap shrink-0 ${
+            onClick={() => openSettingsSection('generali')}
+            className={`h-10 px-3 sm:px-4 rounded-xl text-xs sm:text-sm font-bold transition-all whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
               activeTab === 'impostazioni'
                 ? 'bg-orange-700 text-white'
                 : 'text-stone-600 hover:bg-stone-100 hover:text-stone-900'
             }`}
           >
-            Impostazioni
+            <Settings className="w-4 h-4 shrink-0" />
+            <span>Impostazioni</span>
           </button>
         </nav>
 
@@ -3172,7 +3167,7 @@ export function PuntoCassaApp({
           )}
           <button
             type="button"
-            onClick={() => setActiveTab('storico')}
+            onClick={() => openSettingsSection('storico')}
             className="hidden sm:inline-flex items-center h-10 px-3.5 rounded-xl border border-stone-200 bg-stone-50 hover:bg-stone-100 text-xs font-bold text-stone-800 font-mono-num whitespace-nowrap shrink-0 transition-colors"
           >
             Oggi: {formatCurrency(todayValidTotal)}
@@ -3257,7 +3252,62 @@ export function PuntoCassaApp({
             showDualStations ? 'md:overflow-x-auto lg:overflow-x-hidden' : ''
           }`}
         >
-          {/* LEFT COLUMN: Cartelle Reparti & Sottoprodotti */}
+          {/* LEFT STATION (Op. 1): Tastiera 1 + Scontrino 1 */}
+          {showDualStations ? (
+            <>
+              <aside
+                aria-label="Tastiera Operatore 1"
+                className="hidden md:flex md:w-[174px] lg:w-[200px] xl:w-[238px] 2xl:w-[268px] shrink-0 border-r border-stone-200 bg-white flex-col overflow-hidden"
+              >
+                <InlinePriceKeypad
+                  compact
+                  accentColor="orange"
+                  operatorLabel="Tastiera 1 · Op. 1"
+                  activeCategory={selectedCategory}
+                  vatMode={storeSettings.vatMode}
+                  pendingMultiplier={pendingMultiplier}
+                  onMultiplierChange={setPendingMultiplier}
+                  onOpenMultiplyProduct={(mult) =>
+                    setMultiplyModalTarget({ station: 1, multiplier: mult })
+                  }
+                  onAddCustomItem={(payload) => handleAddCustomPriceItem(payload, 1)}
+                />
+              </aside>
+              <aside
+                aria-label="Scontrino attivo 1"
+                className="hidden md:flex md:w-[188px] lg:w-[210px] xl:w-[254px] 2xl:w-[292px] shrink-0 border-r-2 border-stone-300 bg-white flex-col overflow-hidden"
+              >
+                {renderReceiptPanel(false, 1, true)}
+              </aside>
+            </>
+          ) : (
+            <>
+              <aside
+                aria-label="Tastiera prezzo libero"
+                className="hidden md:flex md:w-[318px] lg:w-[338px] xl:w-[358px] shrink-0 border-r border-stone-200 bg-white flex-col overflow-hidden"
+              >
+                <InlinePriceKeypad
+                  accentColor="orange"
+                  activeCategory={selectedCategory}
+                  vatMode={storeSettings.vatMode}
+                  pendingMultiplier={pendingMultiplier}
+                  onMultiplierChange={setPendingMultiplier}
+                  onOpenMultiplyProduct={(mult) =>
+                    setMultiplyModalTarget({ station: 1, multiplier: mult })
+                  }
+                  onAddCustomItem={(payload) => handleAddCustomPriceItem(payload, 1)}
+                />
+              </aside>
+              <aside
+                aria-label="Scontrino attivo"
+                className="hidden md:flex md:w-[250px] lg:w-[310px] xl:w-[355px] shrink-0 border-r border-stone-200 bg-white flex-col overflow-hidden"
+              >
+                {renderReceiptPanel(false, 1, false)}
+              </aside>
+            </>
+          )}
+
+          {/* CENTER COLUMN: Cartelle Reparti & Sottoprodotti */}
           <section
             aria-label="Cartelle e Prodotti"
             className={`flex-1 flex flex-col min-w-0 overflow-hidden ${
@@ -3958,34 +4008,9 @@ export function PuntoCassaApp({
             </div>
           </section>
 
-          {showDualStations ? (
+          {/* RIGHT STATION (Op. 2): Tastiera 2 + Scontrino 2 */}
+          {showDualStations && (
             <>
-              {/* Desktop / Tablet (md+): BOTH Keypads & BOTH Active Receipts always open side-by-side */}
-              <aside
-                aria-label="Tastiera Operatore 1"
-                className="hidden md:flex md:w-[174px] lg:w-[200px] xl:w-[238px] 2xl:w-[268px] shrink-0 border-l border-stone-200 bg-white flex-col overflow-hidden"
-              >
-                <InlinePriceKeypad
-                  compact
-                  accentColor="orange"
-                  operatorLabel="Tastiera 1 · Op. 1"
-                  activeCategory={selectedCategory}
-                  vatMode={storeSettings.vatMode}
-                  pendingMultiplier={pendingMultiplier}
-                  onMultiplierChange={setPendingMultiplier}
-                  onOpenMultiplyProduct={(mult) =>
-                    setMultiplyModalTarget({ station: 1, multiplier: mult })
-                  }
-                  onAddCustomItem={(payload) => handleAddCustomPriceItem(payload, 1)}
-                />
-              </aside>
-              <aside
-                aria-label="Scontrino attivo 1"
-                className="hidden md:flex md:w-[188px] lg:w-[210px] xl:w-[254px] 2xl:w-[292px] shrink-0 border-l border-stone-200 bg-white flex-col overflow-hidden"
-              >
-                {renderReceiptPanel(false, 1, true)}
-              </aside>
-
               <aside
                 aria-label="Tastiera Operatore 2"
                 className="hidden md:flex md:w-[174px] lg:w-[200px] xl:w-[238px] 2xl:w-[268px] shrink-0 border-l-2 border-stone-300 bg-white flex-col overflow-hidden"
@@ -4009,34 +4034,6 @@ export function PuntoCassaApp({
                 className="hidden md:flex md:w-[188px] lg:w-[210px] xl:w-[254px] 2xl:w-[292px] shrink-0 border-l border-stone-200 bg-white flex-col overflow-hidden"
               >
                 {renderReceiptPanel(false, 2, true)}
-              </aside>
-            </>
-          ) : (
-            <>
-              {/* Single-Operator Center Docked Keypad */}
-              <aside
-                aria-label="Tastiera prezzo libero"
-                className="hidden md:flex md:w-[318px] lg:w-[338px] xl:w-[358px] shrink-0 border-l border-stone-200 bg-white flex-col overflow-hidden"
-              >
-                <InlinePriceKeypad
-                  accentColor="orange"
-                  activeCategory={selectedCategory}
-                  vatMode={storeSettings.vatMode}
-                  pendingMultiplier={pendingMultiplier}
-                  onMultiplierChange={setPendingMultiplier}
-                  onOpenMultiplyProduct={(mult) =>
-                    setMultiplyModalTarget({ station: 1, multiplier: mult })
-                  }
-                  onAddCustomItem={(payload) => handleAddCustomPriceItem(payload, 1)}
-                />
-              </aside>
-
-              {/* Single-Operator Active Receipt */}
-              <aside
-                aria-label="Scontrino attivo"
-                className="hidden md:flex md:w-[250px] lg:w-[310px] xl:w-[355px] shrink-0 border-l border-stone-200 bg-white flex-col overflow-hidden"
-              >
-                {renderReceiptPanel(false, 1, false)}
               </aside>
             </>
           )}
@@ -4121,83 +4118,151 @@ export function PuntoCassaApp({
         </main>
       )}
 
-      {activeTab === 'storico' && (
-        <HistoryClosureView
-          receipts={receipts}
-          movements={supabaseMovements}
-          storeSettings={storeSettings}
-          epsonSettings={epsonSettings}
-          fattureCount={issuedFatture.length}
-          activeSession={activeCashSession}
-          closedSessions={closedSessions}
-          isClosingSession={sessionActionPending}
-          sessionError={supabaseError}
-          onOpenCashModal={() => setIsOpeningModalRequested(true)}
-          onOpenMovementModal={() => setIsMovementModalOpen(true)}
-          onOpenFatture={() => setActiveTab('fatture')}
-          onCloseCashSession={handleCloseCashSession}
-          onClearClosedSessions={handleClearCashMovements}
-          onClearCashMovements={handleClearCashMovements}
-          onVoidReceipt={(id) => void handleVoidReceipt(id)}
-          onInspectReceipt={(receipt) =>
-            setActiveReceiptModal({ receipt, justCompleted: false })
-          }
-          onRefreshData={() => void refreshSupabaseData(false)}
-          isRefreshing={dataLoading}
-        />
-      )}
-
-      {activeTab === 'fatture' && (
-        <FatturaArchivioView
-          fatture={issuedFatture}
-          storeSettings={storeSettings}
-          onUpdateFatture={handleUpdateIssuedFatture}
-          onPrintNonFiscalCourtesy={
-            epsonSettings.activeDriver === 'custom-q3x-rt'
-              ? handlePrintNonFiscalInvoiceCourtesy
-              : undefined
-          }
-          onOpenArubaSettings={() => setActiveTab('impostazioni')}
-        />
-      )}
-
-      {activeTab === 'clienti' && (
-        <RubricaClientiView
-          clienti={rubricaClienti}
-          onChangeClienti={setRubricaClienti}
-        />
-      )}
-
       {activeTab === 'impostazioni' && (
-        <SettingsView
-          products={products}
-          availableCategories={catalogCategories}
-          storeSettings={storeSettings}
-          closureSummary={todayClosureSummary}
-          epsonSettings={epsonSettings}
-          onUpdateEpsonSettings={setEpsonSettings}
-          onAddProduct={handleAddProduct}
-          onUpdateProduct={handleUpdateProduct}
-          onDeleteProduct={handleDeleteProduct}
-          onRefreshCatalog={() => refreshSupabaseData(false)}
-          onSeedDefaults={handleSeedDefaultProducts}
-          onSyncPizzeriaFromListino={handleSyncPizzeriaFolder}
-          onUpdateStoreSettings={setStoreSettings}
-          onImportBackup={(data) => {
-            if (data.storeSettings) {
-              setStoreSettings({
-                ...DEFAULT_STORE_SETTINGS,
-                ...data.storeSettings,
-                phone: data.storeSettings.phone ?? DEFAULT_STORE_SETTINGS.phone,
-                vatMode: data.storeSettings.vatMode || DEFAULT_STORE_SETTINGS.vatMode,
-                ventilationPurchases: {
-                  ...DEFAULT_STORE_SETTINGS.ventilationPurchases,
-                  ...(data.storeSettings.ventilationPurchases || {}),
-                },
-              });
-            }
-          }}
-        />
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div
+            role="tablist"
+            aria-label="Sezioni Impostazioni"
+            className="bg-white border-b border-stone-200 px-3 sm:px-6 py-2.5 flex items-center gap-1.5 sm:gap-2 overflow-x-auto shrink-0"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={settingsSubTab === 'generali'}
+              onClick={() => setSettingsSubTab('generali')}
+              className={`h-9 px-3.5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                settingsSubTab === 'generali'
+                  ? 'bg-orange-700 text-white'
+                  : 'bg-stone-100 text-stone-700 hover:bg-stone-200 hover:text-stone-900'
+              }`}
+            >
+              <Settings className="w-4 h-4 shrink-0" />
+              <span>Impostazioni e Listino</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={settingsSubTab === 'storico'}
+              onClick={() => setSettingsSubTab('storico')}
+              className={`h-9 px-3.5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                settingsSubTab === 'storico'
+                  ? 'bg-orange-700 text-white'
+                  : 'bg-stone-100 text-stone-700 hover:bg-stone-200 hover:text-stone-900'
+              }`}
+            >
+              <Clock className="w-4 h-4 shrink-0" />
+              <span>Storico e Chiusura</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={settingsSubTab === 'fatture'}
+              onClick={() => setSettingsSubTab('fatture')}
+              className={`h-9 px-3.5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                settingsSubTab === 'fatture'
+                  ? 'bg-orange-700 text-white'
+                  : 'bg-stone-100 text-stone-700 hover:bg-stone-200 hover:text-stone-900'
+              }`}
+            >
+              <FileText className="w-4 h-4 shrink-0" />
+              <span>Fatture ({issuedFatture.length})</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={settingsSubTab === 'clienti'}
+              onClick={() => setSettingsSubTab('clienti')}
+              className={`h-9 px-3.5 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                settingsSubTab === 'clienti'
+                  ? 'bg-orange-700 text-white'
+                  : 'bg-stone-100 text-stone-700 hover:bg-stone-200 hover:text-stone-900'
+              }`}
+            >
+              <Users className="w-4 h-4 shrink-0" />
+              <span>Clienti ({rubricaClienti.length})</span>
+            </button>
+          </div>
+
+          {settingsSubTab === 'generali' && (
+            <SettingsView
+              products={products}
+              availableCategories={catalogCategories}
+              storeSettings={storeSettings}
+              closureSummary={todayClosureSummary}
+              epsonSettings={epsonSettings}
+              onUpdateEpsonSettings={setEpsonSettings}
+              onAddProduct={handleAddProduct}
+              onUpdateProduct={handleUpdateProduct}
+              onDeleteProduct={handleDeleteProduct}
+              onRefreshCatalog={() => refreshSupabaseData(false)}
+              onSeedDefaults={handleSeedDefaultProducts}
+              onSyncPizzeriaFromListino={handleSyncPizzeriaFolder}
+              onUpdateStoreSettings={setStoreSettings}
+              onImportBackup={(data) => {
+                if (data.storeSettings) {
+                  setStoreSettings({
+                    ...DEFAULT_STORE_SETTINGS,
+                    ...data.storeSettings,
+                    phone: data.storeSettings.phone ?? DEFAULT_STORE_SETTINGS.phone,
+                    vatMode:
+                      data.storeSettings.vatMode || DEFAULT_STORE_SETTINGS.vatMode,
+                    ventilationPurchases: {
+                      ...DEFAULT_STORE_SETTINGS.ventilationPurchases,
+                      ...(data.storeSettings.ventilationPurchases || {}),
+                    },
+                  });
+                }
+              }}
+            />
+          )}
+
+          {settingsSubTab === 'storico' && (
+            <HistoryClosureView
+              receipts={receipts}
+              movements={supabaseMovements}
+              storeSettings={storeSettings}
+              epsonSettings={epsonSettings}
+              fattureCount={issuedFatture.length}
+              activeSession={activeCashSession}
+              closedSessions={closedSessions}
+              isClosingSession={sessionActionPending}
+              sessionError={supabaseError}
+              onOpenCashModal={() => setIsOpeningModalRequested(true)}
+              onOpenMovementModal={() => setIsMovementModalOpen(true)}
+              onOpenFatture={() => setSettingsSubTab('fatture')}
+              onCloseCashSession={handleCloseCashSession}
+              onClearClosedSessions={handleClearCashMovements}
+              onClearCashMovements={handleClearCashMovements}
+              onVoidReceipt={(id) => void handleVoidReceipt(id)}
+              onInspectReceipt={(receipt) =>
+                setActiveReceiptModal({ receipt, justCompleted: false })
+              }
+              onRefreshData={() => void refreshSupabaseData(false)}
+              isRefreshing={dataLoading}
+            />
+          )}
+
+          {settingsSubTab === 'fatture' && (
+            <FatturaArchivioView
+              fatture={issuedFatture}
+              storeSettings={storeSettings}
+              onUpdateFatture={handleUpdateIssuedFatture}
+              onPrintNonFiscalCourtesy={
+                epsonSettings.activeDriver === 'custom-q3x-rt'
+                  ? handlePrintNonFiscalInvoiceCourtesy
+                  : undefined
+              }
+              onOpenArubaSettings={() => setSettingsSubTab('generali')}
+            />
+          )}
+
+          {settingsSubTab === 'clienti' && (
+            <RubricaClientiView
+              clienti={rubricaClienti}
+              onChangeClienti={setRubricaClienti}
+            />
+          )}
+        </div>
       )}
 
       {/* Modals */}
@@ -4448,7 +4513,7 @@ export function PuntoCassaApp({
         onOpenSettings={() => {
           setPendingDispatchJob(null);
           setMobileCartOpen(false);
-          setActiveTab('impostazioni');
+          openSettingsSection('generali');
         }}
         onEpsonRealPrintSuccess={(msg) => setEpsonSuccessToast(msg)}
       />
@@ -4462,7 +4527,7 @@ export function PuntoCassaApp({
           activeTab === 'cassa'
             ? () => {
                 setIsOpeningModalRequested(false);
-                setActiveTab('storico');
+                openSettingsSection('storico');
               }
             : undefined
         }
@@ -4487,7 +4552,7 @@ export function PuntoCassaApp({
         onGoToClosureHistory={() => {
           dismissOverduePromptForThisLoad();
           setOverdueDismissedTick((n) => n + 1);
-          setActiveTab('storico');
+          openSettingsSection('storico');
         }}
         onDismissForNow={() => {
           dismissOverduePromptForThisLoad();
