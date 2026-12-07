@@ -164,7 +164,7 @@ export const InlinePriceKeypad: React.FC<InlinePriceKeypadProps> = ({
   };
 
   const keyBtnSizeClass = compact
-    ? 'h-10 xl:h-11 rounded-lg text-xl xl:text-[26px]'
+    ? 'h-9 lg:h-10 xl:h-11 rounded-lg text-lg lg:text-xl xl:text-[26px]'
     : 'h-12 lg:h-[52px] rounded-xl text-[30px] lg:text-[36px]';
 
   return (
@@ -227,7 +227,7 @@ export const InlinePriceKeypad: React.FC<InlinePriceKeypadProps> = ({
         <div className="mt-0.5 flex items-center justify-between gap-1.5">
           <div
             className={`font-mono-num ${
-              compact ? 'text-xl xl:text-2xl' : 'text-2xl lg:text-[26px]'
+              compact ? 'text-lg lg:text-xl xl:text-2xl' : 'text-2xl lg:text-[26px]'
             } font-extrabold tracking-tight text-white truncate`}
           >
             {priceStr
@@ -376,7 +376,7 @@ export const InlinePriceKeypad: React.FC<InlinePriceKeypadProps> = ({
             onClick={handleClear}
             className={`${
               compact
-                ? 'h-10 xl:h-11 rounded-lg text-[11px]'
+                ? 'h-9 lg:h-10 xl:h-11 rounded-lg text-[10px] lg:text-[11px]'
                 : 'h-12 lg:h-[52px] rounded-xl text-xs'
             } bg-stone-200/80 hover:bg-stone-300 text-stone-800 font-extrabold active:scale-[0.95] transition-all touch-manipulation cursor-pointer`}
           >
@@ -403,7 +403,7 @@ export const InlinePriceKeypad: React.FC<InlinePriceKeypadProps> = ({
             disabled={unitPrice <= 0}
             className={`col-span-2 ${
               compact
-                ? 'h-10 xl:h-11 rounded-lg text-xs'
+                ? 'h-9 lg:h-10 xl:h-11 rounded-lg text-[11px] lg:text-xs'
                 : 'h-12 lg:h-[52px] rounded-xl text-sm'
             } ${primaryBtnClass} disabled:bg-stone-300 disabled:text-stone-500 text-white font-extrabold active:scale-[0.97] transition-all px-2 truncate touch-manipulation cursor-pointer`}
           >

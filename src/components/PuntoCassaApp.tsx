@@ -347,6 +347,7 @@ export function PuntoCassaApp({
       notes: Array.isArray(item.notes) ? item.notes : [],
     }))
   );
+  const showDualStations = isDualOperatorMode || cart2.length > 0;
 
   const parseDiscountStorage = (key: string): DiscountConfig | null => {
     try {
@@ -2579,7 +2580,7 @@ export function PuntoCassaApp({
       comandaToast && (!comandaToast.station || comandaToast.station === station)
         ? comandaToast
         : null;
-    const isCatalogTarget = isDualOperatorMode && activeCatalogStation === station;
+    const isCatalogTarget = showDualStations && activeCatalogStation === station;
 
     return (
       <div className="flex flex-col h-full bg-white">
@@ -2588,7 +2589,7 @@ export function PuntoCassaApp({
           className={`${
             compact ? 'px-2.5 xl:px-3.5 py-2.5' : 'px-3.5 lg:px-5 py-3 lg:py-3.5'
           } border-b border-stone-200 flex items-center justify-between gap-1.5 shrink-0 ${
-            isDualOperatorMode
+            showDualStations
               ? isStation2
                 ? 'bg-sky-50/75'
                 : 'bg-orange-50/70'
@@ -2601,18 +2602,18 @@ export function PuntoCassaApp({
                 className={`${
                   compact ? 'text-[13px] xl:text-sm' : 'text-base'
                 } font-extrabold truncate ${
-                  isDualOperatorMode
+                  showDualStations
                     ? isStation2
                       ? 'text-sky-900'
                       : 'text-orange-950'
                     : 'text-stone-900'
                 }`}
               >
-                {isDualOperatorMode
+                {showDualStations
                   ? `Scontrino ${station} · Op. ${station}`
                   : 'Scontrino Attivo'}
               </h2>
-              {isDualOperatorMode && (
+              {showDualStations && (
                 <button
                   type="button"
                   onClick={() => setActiveCatalogStation(station)}
@@ -2702,7 +2703,7 @@ export function PuntoCassaApp({
             <div className="h-full min-h-[180px] flex flex-col items-center justify-center p-5 text-center">
               <div
                 className={`w-12 h-12 rounded-2xl flex items-center justify-center mb-2.5 ${
-                  isDualOperatorMode && isStation2
+                  showDualStations && isStation2
                     ? 'bg-sky-50 text-sky-600'
                     : 'bg-stone-100 text-stone-400'
                 }`}
@@ -2710,12 +2711,12 @@ export function PuntoCassaApp({
                 <ShoppingBag className="w-6 h-6" />
               </div>
               <p className="text-xs font-bold text-stone-800">
-                {isDualOperatorMode
+                {showDualStations
                   ? `Scontrino ${station} vuoto`
                   : 'Scontrino vuoto'}
               </p>
               <p className="text-[11px] text-stone-500 mt-1 max-w-[200px]">
-                {isDualOperatorMode
+                {showDualStations
                   ? `Usa la Tastiera ${station} oppure seleziona Op. ${station} nel catalogo.`
                   : 'Seleziona i prodotti dal catalogo a sinistra per iniziare la vendita.'}
               </p>
@@ -2999,7 +3000,7 @@ export function PuntoCassaApp({
           <div className="flex items-baseline justify-between gap-2 pt-0.5">
             <div className="min-w-0">
               <span className="text-[11px] lg:text-xs font-bold text-stone-600">
-                {isDualOperatorMode ? `Totale Op. ${station}` : 'Totale da Pagare'}
+                {showDualStations ? `Totale Op. ${station}` : 'Totale da Pagare'}
               </span>
               {(stationTotals.discountAmount > 0 ||
                 stationTotals.roundingAdjustment !== 0) && (
@@ -3251,13 +3252,17 @@ export function PuntoCassaApp({
 
       {/* Main Content Area */}
       {activeTab === 'cassa' && (
-        <main className="flex-1 flex overflow-hidden relative">
+        <main
+          className={`flex-1 flex overflow-hidden relative ${
+            showDualStations ? 'md:overflow-x-auto lg:overflow-x-hidden' : ''
+          }`}
+        >
           {/* LEFT COLUMN: Cartelle Reparti & Sottoprodotti */}
           <section
             aria-label="Cartelle e Prodotti"
             className={`flex-1 flex flex-col min-w-0 overflow-hidden ${
-              isDualOperatorMode
-                ? 'md:min-w-[180px] lg:min-w-[185px] xl:min-w-[215px]'
+              showDualStations
+                ? 'md:min-w-[168px] lg:min-w-[185px] xl:min-w-[215px]'
                 : 'md:min-w-[200px] lg:min-w-[260px]'
             }`}
           >
@@ -3272,13 +3277,20 @@ export function PuntoCassaApp({
                 >
                   <button
                     type="button"
-                    aria-pressed={!isDualOperatorMode}
+                    aria-pressed={!showDualStations}
+                    disabled={cart2.length > 0}
+                    title={
+                      cart2.length > 0
+                        ? 'Chiudi o svuota lo Scontrino 2 per tornare a 1 postazione'
+                        : 'Passa a 1 postazione'
+                    }
                     onClick={() => {
+                      if (cart2.length > 0) return;
                       setIsDualOperatorMode(false);
                       setActiveCatalogStation(1);
                     }}
-                    className={`h-7 px-2.5 rounded-lg text-[11px] font-bold transition-all ${
-                      !isDualOperatorMode
+                    className={`h-7 px-2.5 rounded-lg text-[11px] font-bold transition-all disabled:opacity-45 disabled:cursor-not-allowed ${
+                      !showDualStations
                         ? 'bg-white text-stone-900 shadow-2xs'
                         : 'text-stone-600 hover:text-stone-900'
                     }`}
@@ -3287,10 +3299,10 @@ export function PuntoCassaApp({
                   </button>
                   <button
                     type="button"
-                    aria-pressed={isDualOperatorMode}
+                    aria-pressed={showDualStations}
                     onClick={() => setIsDualOperatorMode(true)}
                     className={`h-7 px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition-all ${
-                      isDualOperatorMode
+                      showDualStations
                         ? 'bg-stone-900 text-white shadow-2xs'
                         : 'text-stone-600 hover:text-stone-900'
                     }`}
@@ -3300,7 +3312,7 @@ export function PuntoCassaApp({
                   </button>
                 </div>
 
-                {isDualOperatorMode && (
+                {showDualStations && (
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="text-[11px] font-bold text-stone-500 hidden sm:inline">
                       Catalogo →
@@ -3535,7 +3547,7 @@ export function PuntoCassaApp({
 
                   <div
                     className={`grid gap-2.5 ${
-                      isDualOperatorMode
+                      showDualStations
                         ? 'grid-cols-2 2xl:grid-cols-3'
                         : 'grid-cols-2 lg:grid-cols-3'
                     }`}
@@ -3695,7 +3707,7 @@ export function PuntoCassaApp({
                   ) : (
                     <div
                       className={`grid gap-2.5 ${
-                        isDualOperatorMode
+                        showDualStations
                           ? 'grid-cols-2 2xl:grid-cols-3'
                           : 'grid-cols-2 lg:grid-cols-3'
                       }`}
@@ -3867,7 +3879,7 @@ export function PuntoCassaApp({
                               activeCatalogMultiplier !== null
                                 ? 'bg-amber-50/70 border-amber-300 hover:border-orange-500'
                                 : inCartCount > 0
-                                ? activeCatalogStation === 2 && isDualOperatorMode
+                                ? activeCatalogStation === 2 && showDualStations
                                   ? 'bg-sky-50/70 border-sky-300 hover:border-sky-400'
                                   : 'bg-orange-50/60 border-orange-300 hover:border-orange-400'
                                 : 'bg-white border-stone-200 hover:border-stone-300 hover:bg-stone-50/40'
@@ -3921,7 +3933,7 @@ export function PuntoCassaApp({
                               <span
                                 className={`text-[11px] font-bold whitespace-nowrap shrink-0 ${
                                   activeCatalogMultiplier !== null || isKg
-                                    ? activeCatalogStation === 2 && isDualOperatorMode
+                                    ? activeCatalogStation === 2 && showDualStations
                                       ? 'text-sky-700'
                                       : 'text-orange-700'
                                     : 'text-stone-600'
@@ -3946,49 +3958,12 @@ export function PuntoCassaApp({
             </div>
           </section>
 
-          {isDualOperatorMode ? (
+          {showDualStations ? (
             <>
-              {/* Medium Tablets (md only): active station keypad + receipt */}
-              <aside
-                aria-label={`Tastiera Operatore ${activeCatalogStation}`}
-                className="hidden md:flex lg:hidden md:w-[270px] shrink-0 border-l border-stone-200 bg-white flex-col overflow-hidden"
-              >
-                <InlinePriceKeypad
-                  compact
-                  accentColor={activeCatalogStation === 1 ? 'orange' : 'blue'}
-                  operatorLabel={`Tastiera ${activeCatalogStation} · Op. ${activeCatalogStation}`}
-                  activeCategory={selectedCategory}
-                  vatMode={storeSettings.vatMode}
-                  pendingMultiplier={
-                    activeCatalogStation === 1 ? pendingMultiplier : pendingMultiplier2
-                  }
-                  onMultiplierChange={
-                    activeCatalogStation === 1
-                      ? setPendingMultiplier
-                      : setPendingMultiplier2
-                  }
-                  onOpenMultiplyProduct={(mult) =>
-                    setMultiplyModalTarget({
-                      station: activeCatalogStation,
-                      multiplier: mult,
-                    })
-                  }
-                  onAddCustomItem={(payload) =>
-                    handleAddCustomPriceItem(payload, activeCatalogStation)
-                  }
-                />
-              </aside>
-              <aside
-                aria-label={`Scontrino attivo ${activeCatalogStation}`}
-                className="hidden md:flex lg:hidden md:w-[240px] shrink-0 border-l border-stone-200 bg-white flex-col overflow-hidden"
-              >
-                {renderReceiptPanel(false, activeCatalogStation, true)}
-              </aside>
-
-              {/* Desktop / Wide Screens (lg+): Dual Simultaneous Keypads & Receipts */}
+              {/* Desktop / Tablet (md+): BOTH Keypads & BOTH Active Receipts always open side-by-side */}
               <aside
                 aria-label="Tastiera Operatore 1"
-                className="hidden lg:flex lg:w-[205px] xl:w-[240px] 2xl:w-[270px] shrink-0 border-l border-stone-200 bg-white flex-col overflow-hidden"
+                className="hidden md:flex md:w-[174px] lg:w-[200px] xl:w-[238px] 2xl:w-[268px] shrink-0 border-l border-stone-200 bg-white flex-col overflow-hidden"
               >
                 <InlinePriceKeypad
                   compact
@@ -4006,14 +3981,14 @@ export function PuntoCassaApp({
               </aside>
               <aside
                 aria-label="Scontrino attivo 1"
-                className="hidden lg:flex lg:w-[215px] xl:w-[258px] 2xl:w-[295px] shrink-0 border-l border-stone-200 bg-white flex-col overflow-hidden"
+                className="hidden md:flex md:w-[188px] lg:w-[210px] xl:w-[254px] 2xl:w-[292px] shrink-0 border-l border-stone-200 bg-white flex-col overflow-hidden"
               >
                 {renderReceiptPanel(false, 1, true)}
               </aside>
 
               <aside
                 aria-label="Tastiera Operatore 2"
-                className="hidden lg:flex lg:w-[205px] xl:w-[240px] 2xl:w-[270px] shrink-0 border-l-2 border-stone-300 bg-white flex-col overflow-hidden"
+                className="hidden md:flex md:w-[174px] lg:w-[200px] xl:w-[238px] 2xl:w-[268px] shrink-0 border-l-2 border-stone-300 bg-white flex-col overflow-hidden"
               >
                 <InlinePriceKeypad
                   compact
@@ -4031,7 +4006,7 @@ export function PuntoCassaApp({
               </aside>
               <aside
                 aria-label="Scontrino attivo 2"
-                className="hidden lg:flex lg:w-[215px] xl:w-[258px] 2xl:w-[295px] shrink-0 border-l border-stone-200 bg-white flex-col overflow-hidden"
+                className="hidden md:flex md:w-[188px] lg:w-[210px] xl:w-[254px] 2xl:w-[292px] shrink-0 border-l border-stone-200 bg-white flex-col overflow-hidden"
               >
                 {renderReceiptPanel(false, 2, true)}
               </aside>
@@ -4070,7 +4045,7 @@ export function PuntoCassaApp({
           <div className="md:hidden fixed bottom-0 left-0 right-0 z-30 p-2.5 bg-white/95 backdrop-blur-md border-t border-stone-200 flex items-center justify-between gap-2">
             <div className="min-w-0">
               <span className="block text-[11px] text-stone-500 font-semibold truncate">
-                {isDualOperatorMode ? `Scontrino ${activeCatalogStation}` : 'Scontrino'} (
+                {showDualStations ? `Scontrino ${activeCatalogStation}` : 'Scontrino'} (
                 {(activeCatalogStation === 1 ? cart : cart2).length}{' '}
                 {(activeCatalogStation === 1 ? cart : cart2).length === 1
                   ? 'riga'
@@ -4085,7 +4060,7 @@ export function PuntoCassaApp({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
-              {isDualOperatorMode && (
+              {showDualStations && (
                 <div className="inline-flex items-center p-0.5 rounded-xl bg-stone-100 border border-stone-200">
                   <button
                     type="button"
@@ -4116,14 +4091,14 @@ export function PuntoCassaApp({
                 type="button"
                 onClick={() => setMobileCartOpen(true)}
                 className={`h-11 px-4 rounded-xl text-white text-xs font-bold flex items-center gap-1.5 active:scale-[0.98] transition-all ${
-                  isDualOperatorMode && activeCatalogStation === 2
+                  showDualStations && activeCatalogStation === 2
                     ? 'bg-sky-700 hover:bg-sky-800'
                     : 'bg-orange-700 hover:bg-orange-800'
                 }`}
               >
                 <ShoppingBag className="w-4 h-4" />
                 <span>
-                  {isDualOperatorMode
+                  {showDualStations
                     ? `Scontrino ${activeCatalogStation}`
                     : 'Apri Scontrino'}
                 </span>
@@ -4137,7 +4112,7 @@ export function PuntoCassaApp({
               <div className="w-full max-w-md h-full bg-white shadow-2xl flex flex-col overflow-hidden">
                 {renderReceiptPanel(
                   true,
-                  isDualOperatorMode ? activeCatalogStation : 1,
+                  showDualStations ? activeCatalogStation : 1,
                   false
                 )}
               </div>
@@ -4391,14 +4366,14 @@ export function PuntoCassaApp({
         vatMode={storeSettings.vatMode}
         onOpenMultiplyProduct={(mult) =>
           setMultiplyModalTarget({
-            station: isDualOperatorMode ? activeCatalogStation : 1,
+            station: showDualStations ? activeCatalogStation : 1,
             multiplier: mult,
           })
         }
         onConfirm={(payload) =>
           handleAddCustomPriceItem(
             payload,
-            isDualOperatorMode ? activeCatalogStation : 1
+            showDualStations ? activeCatalogStation : 1
           )
         }
         onClose={() => setIsCustomPriceOpen(false)}
