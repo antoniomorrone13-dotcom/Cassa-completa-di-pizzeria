@@ -48,9 +48,6 @@ export function formatReceiptPlainText(receipt: OrderReceipt): string {
       .join(' · ');
     lines.push(`RITIRO: ${when}`);
   }
-  if (receipt.sameDayCallRequired) {
-    lines.push(`CONFERMA TELEFONICA IN GIORNATA: Tel. ${BRAND_PHONE}`);
-  }
   if (receipt.customerName) {
     lines.push(`Cliente: ${receipt.customerName}`);
   }
@@ -249,11 +246,6 @@ export function buildPrintableReceiptHtml(receipt: OrderReceipt): string {
             .filter(Boolean)
             .join(' · ')
         )}</strong></div>`
-      : ''
-  }
-  ${
-    receipt.sameDayCallRequired
-      ? `<div><strong>CHIAMATA IN GIORNATA: Tel. ${escapeHtml(BRAND_PHONE)}</strong></div>`
       : ''
   }
   ${receipt.customerName ? `<div>Cliente: ${escapeHtml(receipt.customerName)}</div>` : ''}

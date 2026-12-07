@@ -8,6 +8,7 @@ import {
   Check,
   CheckCircle2,
   ChefHat,
+  Edit3,
   ExternalLink,
   Folder,
   FolderOpen,
@@ -16,6 +17,7 @@ import {
   MessageSquarePlus,
   Minimize2,
   Minus,
+  Package,
   Percent,
   Plus,
   Printer,
@@ -58,6 +60,10 @@ import { PaymentMethodModal } from './PaymentMethodModal';
 import { ProductQuickEditModal } from './ProductQuickEditModal';
 import { ReceiptDetailModal } from './ReceiptDetailModal';
 import { RubricaClientiView } from './RubricaClientiView';
+import {
+  ScaleOcrCartLineInput,
+  ScaleReceiptOcrModal,
+} from './ScaleReceiptOcrModal';
 import { SettingsView } from './SettingsView';
 import { UnsentZClosuresModal } from './UnsentZClosuresModal';
 import { VoidReceiptModal } from './VoidReceiptModal';
@@ -150,7 +156,8 @@ import {
   isSameLocalDate,
   roundCurrency,
 } from '../utils/posCalculations';
-import { playSoftCassaBeep } from '../utils/posSound';
+import { playScanBeep, playSoftCassaBeep } from '../utils/posSound';
+import { ScaleBarcodeMatch, parseScaleReceiptBarcode } from '../utils/scaleBarcode';
 
 const STORAGE_KEYS = {
   cart: 'fornobanco_cart_v1',
@@ -448,10 +455,16 @@ export function PuntoCassaApp({
   const [comandaModalAutoSystemPrint, setComandaModalAutoSystemPrint] =
     useState<boolean>(false);
   const [isCustomPriceOpen, setIsCustomPriceOpen] = useState<boolean>(false);
+  const [isScaleOcrOpen, setIsScaleOcrOpen] = useState<boolean>(false);
   const [pendingRegisterBarcode, setPendingRegisterBarcode] = useState<string | null>(
     null
   );
   const [quickEditingProduct, setQuickEditingProduct] = useState<Product | null>(null);
+  const [isCreateProductOpen, setIsCreateProductOpen] = useState<boolean>(false);
+  const [isFolderManageMode, setIsFolderManageMode] = useState<boolean>(false);
+  const [confirmDeleteProductId, setConfirmDeleteProductId] = useState<string | null>(
+    null
+  );
   const [pendingMultiplier, setPendingMultiplier] = useState<number | null>(null);
   const [multiplyModalMultiplier, setMultiplyModalMultiplier] = useState<number | null>(
     null
@@ -642,17 +655,39 @@ export function PuntoCassaApp({
     void refreshSupabaseData(false);
   }, [refreshSupabaseData]);
 
+  const isEditingCassaCatalog = Boolean(
+    isCreateProductOpen ||
+      quickEditingProduct ||
+      pendingRegisterBarcode ||
+      noteEditingItem ||
+      isCustomPriceOpen ||
+      isFolderManageMode ||
+      confirmDeleteProductId ||
+      activeTab === 'impostazioni'
+  );
+  const isEditingCassaCatalogRef = useRef<boolean>(isEditingCassaCatalog);
+  isEditingCassaCatalogRef.current = isEditingCassaCatalog;
+  const pendingCatalogRefreshRef = useRef<boolean>(false);
+
   // Real-time Supabase subscriptions + focus/visibility/periodic sync to align receipts across all apps
   useEffect(() => {
     const client = supabase;
     if (!client) return;
     let debounceTimer: number | null = null;
+    const triggerSafeBackgroundRefresh = () => {
+      if (isEditingCassaCatalogRef.current) {
+        pendingCatalogRefreshRef.current = true;
+        return;
+      }
+      void refreshSupabaseData(true);
+    };
+
     const scheduleRefresh = () => {
       if (debounceTimer !== null) {
         window.clearTimeout(debounceTimer);
       }
       debounceTimer = window.setTimeout(() => {
-        void refreshSupabaseData(true);
+        triggerSafeBackgroundRefresh();
       }, 150);
     };
 
@@ -682,11 +717,11 @@ export function PuntoCassaApp({
 
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
-        void refreshSupabaseData(true);
+        triggerSafeBackgroundRefresh();
       }
     };
     const handleOnline = () => {
-      void refreshSupabaseData(true);
+      triggerSafeBackgroundRefresh();
     };
 
     window.addEventListener('focus', handleVisibilityOrFocus);
@@ -695,7 +730,7 @@ export function PuntoCassaApp({
 
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void refreshSupabaseData(true);
+        triggerSafeBackgroundRefresh();
       }
     }, 10000);
 
@@ -712,7 +747,17 @@ export function PuntoCassaApp({
   }, [refreshSupabaseData]);
 
   useEffect(() => {
-    if (activeTab === 'storico' || activeTab === 'cassa') {
+    if (!isEditingCassaCatalog && pendingCatalogRefreshRef.current) {
+      pendingCatalogRefreshRef.current = false;
+      void refreshSupabaseData(true);
+    }
+  }, [isEditingCassaCatalog, refreshSupabaseData]);
+
+  useEffect(() => {
+    if (
+      (activeTab === 'storico' || activeTab === 'cassa') &&
+      !isEditingCassaCatalogRef.current
+    ) {
       void refreshSupabaseData(true);
     }
   }, [activeTab, refreshSupabaseData]);
@@ -742,8 +787,10 @@ export function PuntoCassaApp({
       isCashOpen ||
       isComandaOpen ||
       isCustomPriceOpen ||
+      isScaleOcrOpen ||
       pendingRegisterBarcode ||
       quickEditingProduct ||
+      isCreateProductOpen ||
       multiplyModalMultiplier !== null ||
       pendingDispatchJob ||
       activeReceiptModal ||
@@ -2052,6 +2099,122 @@ export function PuntoCassaApp({
     ? cart.find((i) => i.lineId === editingWeightLineId)?.quantityOrGrams
     : undefined;
 
+  const applyScaleMatchToCart = useCallback((scaleMatch: ScaleBarcodeMatch): {
+    title: string;
+    subtitle: string;
+  } => {
+    const stamp = Date.now();
+    const rand = Math.random().toString(36).slice(2, 6);
+
+    if (scaleMatch.kind === 'plu_product') {
+      const prod = scaleMatch.product;
+      if (prod.unit === 'kg' && prod.price > 0) {
+        const grams = Math.max(
+          1,
+          Math.round((scaleMatch.amount / prod.price) * 1000)
+        );
+        const lineTotal = calculateLineTotal('kg', prod.price, grams);
+        setCart((prev) => [
+          ...prev,
+          {
+            lineId: `scale-${scaleMatch.barcode}-${stamp}-${rand}`,
+            productId: prod.id,
+            name: prod.name,
+            category: prod.category,
+            unit: 'kg',
+            unitPrice: prod.price,
+            vatRate: prod.vatRate,
+            quantityOrGrams: grams,
+            notes: [`Bilancia ${scaleMatch.barcode}`],
+          },
+        ]);
+        return {
+          title: prod.name,
+          subtitle: `${formatWeightOrQty('kg', grams)} · ${formatCurrency(lineTotal)}`,
+        };
+      }
+
+      setCart((prev) => [
+        ...prev,
+        {
+          lineId: `scale-${scaleMatch.barcode}-${stamp}-${rand}`,
+          productId: prod.id,
+          name: prod.name,
+          category: prod.category,
+          unit: 'pz',
+          unitPrice: scaleMatch.amount,
+          vatRate: prod.vatRate,
+          quantityOrGrams: 1,
+          notes: [`Bilancia ${scaleMatch.barcode}`],
+        },
+      ]);
+      return {
+        title: prod.name,
+        subtitle: `Aggiunto ${formatCurrency(scaleMatch.amount)} · Cod. ${scaleMatch.barcode}`,
+      };
+    }
+
+    setCart((prev) => [
+      ...prev,
+      {
+        lineId: `scale-${scaleMatch.barcode}-${stamp}-${rand}`,
+        productId: `scale-receipt-${scaleMatch.barcode}`,
+        name: 'Scontrino Bilancia',
+        category: 'Pane e Lievitati',
+        unit: 'pz',
+        unitPrice: scaleMatch.amount,
+        vatRate: 4,
+        quantityOrGrams: 1,
+        notes: [`Bilancia ${scaleMatch.barcode}`],
+      },
+    ]);
+    return {
+      title: 'Scontrino Bilancia',
+      subtitle: `Aggiunto ${formatCurrency(scaleMatch.amount)} · Cod. ${scaleMatch.barcode}`,
+    };
+  }, []);
+
+  const handleConfirmScaleOcrLines = useCallback(
+    (lines: ScaleOcrCartLineInput[]) => {
+      if (!activeCashSession) {
+        setIsOpeningModalRequested(true);
+        return;
+      }
+      if (lines.length === 0) return;
+
+      const stamp = Date.now();
+      const mapped: CartItem[] = lines.map((line, idx) => ({
+        lineId: `scale-ocr-${stamp}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        productId: `scale-ocr-${stamp}-${idx}`,
+        name: line.name,
+        category: 'Pane e Lievitati',
+        unit: line.unit,
+        unitPrice: line.unitPrice,
+        vatRate: line.vatRate,
+        quantityOrGrams: line.quantityOrGrams,
+        notes: line.notes,
+      }));
+
+      setCart((prev) => [...prev, ...mapped]);
+      playScanBeep(true);
+
+      const totalAdded = roundCurrency(
+        mapped.reduce(
+          (acc, item) =>
+            acc + calculateLineTotal(item.unit, item.unitPrice, item.quantityOrGrams),
+          0
+        )
+      );
+      setComandaToast({
+        ok: true,
+        text: `Inserite ${mapped.length} ${
+          mapped.length === 1 ? 'riga' : 'righe'
+        } bilancia (${formatCurrency(totalAdded)})`,
+      });
+    },
+    [activeCashSession]
+  );
+
   const handleResolveUnknownBarcode = useCallback(
     async (code: string): Promise<BarcodeResolveOutcome> => {
       if (!activeCashSession) {
@@ -2060,7 +2223,19 @@ export function PuntoCassaApp({
           handled: true,
           feedbackType: 'unknown',
           title: 'Cassa chiusa',
-          subtitle: 'Apri la cassa prima di caricare la comanda',
+          subtitle: 'Apri la cassa prima di leggere lo scontrino',
+          openRegisterModal: false,
+        };
+      }
+
+      const scaleMatch = parseScaleReceiptBarcode(code, products);
+      if (scaleMatch) {
+        const feedback = applyScaleMatchToCart(scaleMatch);
+        return {
+          handled: true,
+          feedbackType: 'found',
+          title: feedback.title,
+          subtitle: feedback.subtitle,
           openRegisterModal: false,
         };
       }
@@ -2171,7 +2346,7 @@ export function PuntoCassaApp({
         };
       }
     },
-    [activeCashSession, products]
+    [activeCashSession, products, applyScaleMatchToCart]
   );
 
 
@@ -2755,6 +2930,60 @@ export function PuntoCassaApp({
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key !== 'Enter') return;
+                      const raw = searchQuery.trim();
+                      if (raw.length < 4) return;
+                      const compact = raw.replace(/[\s-]+/g, '').toLowerCase();
+                      const exactProduct = products.find((p) => {
+                        const b = p.barcode?.trim().toLowerCase();
+                        return Boolean(
+                          b && (b === raw.toLowerCase() || b.replace(/[\s-]+/g, '') === compact)
+                        );
+                      });
+                      if (exactProduct) {
+                        e.preventDefault();
+                        playScanBeep(true);
+                        handleProductClick(exactProduct);
+                        setSearchQuery('');
+                        return;
+                      }
+                      const scaleMatch = parseScaleReceiptBarcode(raw, products);
+                      if (scaleMatch) {
+                        e.preventDefault();
+                        if (!activeCashSession) {
+                          setIsOpeningModalRequested(true);
+                          return;
+                        }
+                        playScanBeep(true);
+                        const fb = applyScaleMatchToCart(scaleMatch);
+                        setComandaToast({
+                          ok: true,
+                          text: `${fb.title} · ${fb.subtitle}`,
+                        });
+                        setSearchQuery('');
+                        return;
+                      }
+                      const looksLikeBarcode =
+                        /^\d{5,}$/.test(compact) ||
+                        /^(cmd|ord|comanda)[-_]?\d+/i.test(raw) ||
+                        (/^[a-z0-9_-]{6,}$/i.test(raw) && /\d/.test(raw));
+                      if (looksLikeBarcode) {
+                        e.preventDefault();
+                        setSearchQuery('');
+                        void handleResolveUnknownBarcode(raw).then((outcome) => {
+                          if (!outcome.handled) {
+                            playScanBeep(false);
+                            setPendingRegisterBarcode(raw);
+                          } else {
+                            playScanBeep(outcome.feedbackType === 'found');
+                            if (outcome.openRegisterModal) {
+                              setPendingRegisterBarcode(raw);
+                            }
+                          }
+                        });
+                      }
+                    }}
                     placeholder="Cerca prodotto..."
                     aria-label="Cerca prodotto"
                     className="flex-1 min-w-0 h-11 px-2.5 bg-transparent text-sm font-bold text-stone-900 placeholder:text-stone-500 placeholder:font-bold focus:outline-none"
@@ -2800,6 +3029,13 @@ export function PuntoCassaApp({
                 onProductFound={handleProductClick}
                 onResolveUnknownBarcode={handleResolveUnknownBarcode}
                 onUnknownBarcode={(code) => setPendingRegisterBarcode(code)}
+                onOpenScaleOcr={() => {
+                  if (!activeCashSession) {
+                    setIsOpeningModalRequested(true);
+                    return;
+                  }
+                  setIsScaleOcrOpen(true);
+                }}
               />
 
               {/* Folder Tabs Bar */}
@@ -2856,12 +3092,26 @@ export function PuntoCassaApp({
               ) : selectedCategory === null && !isSearching ? (
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <h2 className="text-xs font-bold text-stone-600 truncate">
-                      Reparti
-                    </h2>
-                    <span className="text-[11px] font-mono-num text-stone-500 shrink-0">
-                      {catalogCategories.length} cartelle
-                    </span>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <h2 className="text-xs font-bold text-stone-600 truncate">
+                        Reparti
+                      </h2>
+                      <span className="text-[11px] font-mono-num text-stone-500 shrink-0">
+                        {catalogCategories.length} cartelle
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmDeleteProductId(null);
+                        setQuickEditingProduct(null);
+                        setIsCreateProductOpen(true);
+                      }}
+                      className="h-9 px-3 rounded-xl bg-orange-700 hover:bg-orange-800 text-white text-xs font-bold inline-flex items-center gap-1.5 active:scale-[0.97] transition-all shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Nuovo articolo</span>
+                    </button>
                   </div>
 
                   <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
@@ -2869,7 +3119,10 @@ export function PuntoCassaApp({
                       <button
                         key={folder.category}
                         type="button"
-                        onClick={() => setSelectedCategory(folder.category)}
+                        onClick={() => {
+                          setSelectedCategory(folder.category);
+                          setConfirmDeleteProductId(null);
+                        }}
                         className="group min-h-[104px] p-4 rounded-2xl border border-stone-200 bg-white hover:border-orange-400 hover:bg-orange-50/40 text-left flex flex-col justify-between transition-all duration-150 active:scale-[0.98] touch-manipulation cursor-pointer"
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -2896,13 +3149,15 @@ export function PuntoCassaApp({
               ) : (
                 <div className="space-y-3">
                   {/* Active folder breadcrumb header */}
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <button
                         type="button"
                         onClick={() => {
                           setSelectedCategory(null);
                           setSearchQuery('');
+                          setIsFolderManageMode(false);
+                          setConfirmDeleteProductId(null);
                         }}
                         className="h-9 px-2.5 rounded-xl border border-stone-300 bg-white hover:bg-stone-100 text-stone-800 text-xs font-bold inline-flex items-center gap-1 active:scale-[0.97] transition-all shrink-0"
                       >
@@ -2916,32 +3171,101 @@ export function PuntoCassaApp({
                             : selectedCategory}
                         </h2>
                       </div>
+                      <span className="text-[11px] font-mono-num font-semibold text-stone-500 shrink-0">
+                        ({visibleProducts.length})
+                      </span>
                     </div>
-                    <span className="text-[11px] font-mono-num font-semibold text-stone-500 shrink-0">
-                      {visibleProducts.length} art.
-                    </span>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsFolderManageMode((v) => !v);
+                          setConfirmDeleteProductId(null);
+                        }}
+                        aria-pressed={isFolderManageMode}
+                        className={`h-9 px-2.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 active:scale-[0.97] transition-all ${
+                          isFolderManageMode
+                            ? 'bg-stone-900 border-stone-900 text-white'
+                            : 'bg-white border-stone-300 text-stone-800 hover:bg-stone-100'
+                        }`}
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>{isFolderManageMode ? 'Fine' : 'Gestisci'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmDeleteProductId(null);
+                          setQuickEditingProduct(null);
+                          setIsCreateProductOpen(true);
+                        }}
+                        className="h-9 px-3 rounded-xl bg-orange-700 hover:bg-orange-800 text-white text-xs font-bold inline-flex items-center gap-1 active:scale-[0.97] transition-all"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Aggiungi</span>
+                      </button>
+                    </div>
                   </div>
 
+                  {isFolderManageMode && visibleProducts.length > 0 && (
+                    <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-900 flex items-center justify-between gap-2">
+                      <span>
+                        Modalità modifica cartella: scegli tra <strong>pz</strong> e{' '}
+                        <strong>kg</strong>, modifica o elimina gli articoli.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsFolderManageMode(false);
+                          setConfirmDeleteProductId(null);
+                        }}
+                        className="text-amber-950 font-extrabold underline shrink-0"
+                      >
+                        Torna a vendita
+                      </button>
+                    </div>
+                  )}
+
                   {visibleProducts.length === 0 ? (
-                    <div className="py-10 px-4 text-center bg-white rounded-2xl border border-stone-200 space-y-2.5">
+                    <div className="py-10 px-4 text-center bg-white rounded-2xl border border-stone-200 space-y-3">
                       <p className="text-sm font-bold text-stone-700">
                         Nessun sottoprodotto trovato
                       </p>
                       <p className="text-xs text-stone-500">
                         {products.length === 0
                           ? 'La tabella prodotti su Supabase è vuota.'
-                          : 'Usa la tastiera a fianco o cambia ricerca.'}
+                          : 'Puoi aggiungere un nuovo articolo qui oppure cambiare ricerca.'}
                       </p>
-                      {!isSearching && products.length === 0 && (
+                      <div className="flex flex-wrap items-center justify-center gap-2">
                         <button
                           type="button"
-                          onClick={() => void handleSeedDefaultProducts()}
+                          onClick={() => {
+                            setConfirmDeleteProductId(null);
+                            setQuickEditingProduct(null);
+                            setIsCreateProductOpen(true);
+                          }}
                           className="h-10 px-4 rounded-xl bg-orange-700 hover:bg-orange-800 text-white text-xs font-bold inline-flex items-center gap-2 active:scale-[0.98] transition-all"
                         >
                           <Plus className="w-4 h-4" />
-                          <span>Carica Sottoprodotti Predefiniti</span>
+                          <span>
+                            {selectedCategory && !isSearching
+                              ? `Aggiungi in ${selectedCategory}`
+                              : 'Aggiungi Articolo'}
+                          </span>
                         </button>
-                      )}
+                        {!isSearching && products.length === 0 && (
+                          <button
+                            type="button"
+                            onClick={() => void handleSeedDefaultProducts()}
+                            className="h-10 px-4 rounded-xl border border-stone-300 bg-white hover:bg-stone-50 text-stone-800 text-xs font-bold inline-flex items-center gap-2 active:scale-[0.98] transition-all"
+                          >
+                            <Plus className="w-4 h-4" />
+                            <span>Carica Sottoprodotti Predefiniti</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ) : (
                     <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5">
@@ -2950,6 +3274,140 @@ export function PuntoCassaApp({
                         const inCartCount = cart
                           .filter((i) => i.productId === product.id)
                           .reduce((sum, i) => sum + (isKg ? 1 : i.quantityOrGrams), 0);
+
+                        if (isFolderManageMode) {
+                          const isConfirmingDel = confirmDeleteProductId === product.id;
+
+                          return (
+                            <div
+                              key={product.id}
+                              className="min-h-[140px] p-2.5 lg:p-3 rounded-xl border border-stone-300 bg-white flex flex-col justify-between gap-2 shadow-2xs"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => setQuickEditingProduct(product)}
+                                className="w-full text-left flex-1 flex flex-col justify-between group cursor-pointer"
+                              >
+                                <div>
+                                  {product.image && (
+                                    <div className="mb-1.5 rounded-lg overflow-hidden border border-stone-100 bg-stone-100 h-14 w-full">
+                                      <img
+                                        src={product.image}
+                                        alt={product.name}
+                                        draggable={false}
+                                        className="w-full h-full object-cover select-none"
+                                      />
+                                    </div>
+                                  )}
+                                  <div className="flex items-center justify-between gap-1.5 text-[10px] font-medium text-stone-500">
+                                    <span className="truncate">{product.category}</span>
+                                    <span className="font-mono-num shrink-0">
+                                      {isVentilated ? 'VI' : `${product.vatRate}%`}
+                                    </span>
+                                  </div>
+                                  <h3 className="mt-1 text-xs lg:text-[13px] font-bold text-stone-900 group-hover:text-orange-700 leading-snug line-clamp-2 transition-colors">
+                                    {product.name}
+                                  </h3>
+                                </div>
+
+                                <div className="mt-1.5 flex items-baseline justify-between gap-1 font-mono-num">
+                                  <span className="text-sm font-extrabold text-stone-900">
+                                    {formatCurrency(product.price)}
+                                    <span className="text-[11px] font-semibold text-stone-500">
+                                      /{product.unit}
+                                    </span>
+                                  </span>
+                                  {product.stock !== undefined && (
+                                    <span className="text-[10px] font-bold text-stone-400">
+                                      {product.stock} {product.unit}
+                                    </span>
+                                  )}
+                                </div>
+                              </button>
+
+                              {/* Quick pz / kg switch + Edit + Delete */}
+                              <div className="pt-2 border-t border-stone-100 space-y-1.5">
+                                <div className="grid grid-cols-2 gap-1 p-0.5 bg-stone-100 rounded-lg">
+                                  <button
+                                    type="button"
+                                    aria-pressed={product.unit === 'pz'}
+                                    onClick={() => {
+                                      if (product.unit !== 'pz') {
+                                        void handleUpdateProduct({ ...product, unit: 'pz' });
+                                      }
+                                    }}
+                                    className={`h-7 rounded-md text-[11px] font-extrabold inline-flex items-center justify-center gap-1 transition-all ${
+                                      product.unit === 'pz'
+                                        ? 'bg-orange-700 text-white shadow-2xs'
+                                        : 'text-stone-600 hover:bg-white'
+                                    }`}
+                                  >
+                                    <Package className="w-3 h-3 shrink-0" />
+                                    <span>pz</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-pressed={product.unit === 'kg'}
+                                    onClick={() => {
+                                      if (product.unit !== 'kg') {
+                                        void handleUpdateProduct({ ...product, unit: 'kg' });
+                                      }
+                                    }}
+                                    className={`h-7 rounded-md text-[11px] font-extrabold inline-flex items-center justify-center gap-1 transition-all ${
+                                      product.unit === 'kg'
+                                        ? 'bg-orange-700 text-white shadow-2xs'
+                                        : 'text-stone-600 hover:bg-white'
+                                    }`}
+                                  >
+                                    <Scale className="w-3 h-3 shrink-0" />
+                                    <span>kg</span>
+                                  </button>
+                                </div>
+
+                                {isConfirmingDel ? (
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        void handleDeleteProduct(product.id);
+                                        setConfirmDeleteProductId(null);
+                                      }}
+                                      className="flex-1 h-7 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-extrabold"
+                                    >
+                                      Conferma
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteProductId(null)}
+                                      className="h-7 px-2.5 rounded-lg border border-stone-300 bg-white text-stone-700 text-[11px] font-bold"
+                                    >
+                                      No
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => setQuickEditingProduct(product)}
+                                      className="flex-1 h-7 rounded-lg border border-stone-200 bg-stone-50 hover:bg-stone-100 text-stone-800 text-[11px] font-bold inline-flex items-center justify-center gap-1"
+                                    >
+                                      <Edit3 className="w-3 h-3" />
+                                      <span>Modifica</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      aria-label={`Elimina ${product.name}`}
+                                      onClick={() => setConfirmDeleteProductId(product.id)}
+                                      className="h-7 w-8 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 inline-flex items-center justify-center shrink-0"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        }
 
                         return (
                           <button
@@ -3312,12 +3770,31 @@ export function PuntoCassaApp({
       />
 
       <ProductQuickEditModal
+        isOpen={isCreateProductOpen || Boolean(quickEditingProduct)}
+        mode={quickEditingProduct ? 'edit' : 'create'}
         product={quickEditingProduct}
+        defaultCategory={selectedCategory}
+        availableCategories={catalogCategories}
+        vatMode={storeSettings.vatMode}
+        onCreate={(newProd) => {
+          void handleAddProduct(newProd).then((created) => {
+            if (created && !selectedCategory) {
+              setSelectedCategory(created.category);
+            }
+          });
+        }}
         onSave={(updated) => {
           void handleUpdateProduct(updated);
           setQuickEditingProduct(null);
         }}
-        onClose={() => setQuickEditingProduct(null)}
+        onDelete={(productId) => {
+          void handleDeleteProduct(productId);
+          setQuickEditingProduct(null);
+        }}
+        onClose={() => {
+          setIsCreateProductOpen(false);
+          setQuickEditingProduct(null);
+        }}
       />
 
       <MultiplyProductModal
@@ -3408,6 +3885,13 @@ export function PuntoCassaApp({
         storeSettings={storeSettings}
         epsonSettings={epsonSettings}
         onClose={() => setUnsentZSlipPayload(null)}
+      />
+
+      <ScaleReceiptOcrModal
+        isOpen={isScaleOcrOpen}
+        vatMode={storeSettings.vatMode}
+        onConfirmLines={handleConfirmScaleOcrLines}
+        onClose={() => setIsScaleOcrOpen(false)}
       />
 
       {!activeReceiptModal && !isComandaOpen && cart.length > 0 && (

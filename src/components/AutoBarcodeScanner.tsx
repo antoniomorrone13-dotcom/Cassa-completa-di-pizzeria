@@ -1,6 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { BrowserMultiFormatReader, IScannerControls } from '@zxing/browser';
-import { BarcodeFormat, DecodeHintType } from '@zxing/library';
+import {
+  BarcodeFormat,
+  BinaryBitmap,
+  DecodeHintType,
+  HTMLCanvasElementLuminanceSource,
+  HybridBinarizer,
+  MultiFormatReader,
+} from '@zxing/library';
 import {
   Camera,
   CameraOff,
@@ -10,6 +16,7 @@ import {
   Minimize2,
   Pause,
   Play,
+  ReceiptText,
   RefreshCw,
   ScanBarcode,
   Search,
@@ -32,6 +39,7 @@ interface AutoBarcodeScannerProps {
   onProductFound: (product: Product) => void;
   onResolveUnknownBarcode?: (code: string) => Promise<BarcodeResolveOutcome>;
   onUnknownBarcode: (code: string) => void;
+  onOpenScaleOcr?: () => void;
 }
 
 interface ScanFeedback {
@@ -45,7 +53,7 @@ interface NativeDetectedBarcode {
 }
 
 interface NativeBarcodeDetector {
-  detect(source: HTMLVideoElement): Promise<NativeDetectedBarcode[]>;
+  detect(source: ImageBitmapSource): Promise<NativeDetectedBarcode[]>;
 }
 
 interface NativeBarcodeDetectorConstructor {
@@ -80,6 +88,45 @@ const ZXING_HINTS = new Map<DecodeHintType, unknown>([
   ],
   [DecodeHintType.TRY_HARDER, true],
 ]);
+
+function extractScannerChar(e: KeyboardEvent): string | null {
+  if (e.ctrlKey || e.metaKey || e.altKey) return null;
+
+  if (typeof e.key === 'string' && e.key.length === 1) {
+    return e.key;
+  }
+
+  // Android WebView / Chromium often sends e.key === 'Unidentified' for external USB HID readers
+  const code = e.code || '';
+  if (code.startsWith('Digit') && code.length === 6) {
+    return code.slice(5);
+  }
+  if (code.startsWith('Numpad') && code.length === 7 && /\d/.test(code[6])) {
+    return code[6];
+  }
+  if (code.startsWith('Key') && code.length === 4) {
+    const ch = code.slice(3);
+    return e.shiftKey ? ch.toUpperCase() : ch.toLowerCase();
+  }
+  if (code === 'Minus' || code === 'NumpadSubtract') return '-';
+  if (code === 'Period' || code === 'NumpadDecimal') return '.';
+  if (code === 'Slash' || code === 'NumpadDivide') return '/';
+
+  const keyCode = e.keyCode || e.which;
+  if (keyCode >= 48 && keyCode <= 57) {
+    return String.fromCharCode(keyCode);
+  }
+  if (keyCode >= 96 && keyCode <= 105) {
+    return String.fromCharCode(keyCode - 48);
+  }
+  if (keyCode >= 65 && keyCode <= 90) {
+    const ch = String.fromCharCode(keyCode);
+    return e.shiftKey ? ch : ch.toLowerCase();
+  }
+  if (keyCode === 189 || keyCode === 109) return '-';
+
+  return null;
+}
 
 async function openBestCameraStream(preferredDeviceId?: string): Promise<{
   stream: MediaStream;
@@ -195,9 +242,11 @@ export const AutoBarcodeScanner: React.FC<AutoBarcodeScannerProps> = ({
   onProductFound,
   onResolveUnknownBarcode,
   onUnknownBarcode,
+  onOpenScaleOcr,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const controlsRef = useRef<IScannerControls | null>(null);
+  const scanCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rotatedCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const rafTimerRef = useRef<number | null>(null);
   const lastScanRef = useRef<{ code: string; at: number }>({ code: '', at: 0 });
@@ -242,16 +291,6 @@ export const AutoBarcodeScanner: React.FC<AutoBarcodeScannerProps> = ({
       rafTimerRef.current = null;
     }
 
-    const controls = controlsRef.current;
-    controlsRef.current = null;
-    if (controls) {
-      try {
-        Promise.resolve(controls.stop()).catch(() => {});
-      } catch {
-        // ignore stop errors
-      }
-    }
-
     if (streamRef.current) {
       try {
         streamRef.current.getTracks().forEach((t) => t.stop());
@@ -269,11 +308,6 @@ export const AutoBarcodeScanner: React.FC<AutoBarcodeScannerProps> = ({
       }
     }
 
-    try {
-      BrowserMultiFormatReader.releaseAllStreams();
-    } catch {
-      // ignore stream cleanup errors
-    }
     setCameraReady(false);
   }, []);
 
@@ -317,9 +351,12 @@ export const AutoBarcodeScanner: React.FC<AutoBarcodeScannerProps> = ({
       }
       lastScanRef.current = { code, at: now };
 
-      const existing = productsRef.current.find(
-        (p) => p.barcode && p.barcode.trim().toLowerCase() === normalizedCode
-      );
+      const compactCode = code.replace(/[\s-]+/g, '').toLowerCase();
+      const existing = productsRef.current.find((p) => {
+        const b = p.barcode?.trim().toLowerCase();
+        if (!b) return false;
+        return b === normalizedCode || b.replace(/[\s-]+/g, '') === compactCode;
+      });
 
       if (existing) {
         playScanBeep(true);
@@ -340,7 +377,7 @@ export const AutoBarcodeScanner: React.FC<AutoBarcodeScannerProps> = ({
         setFeedback({
           type: 'loading',
           title: `Codice ${code}`,
-          subtitle: 'Verifica comanda su Supabase...',
+          subtitle: 'Verifica codice a barre...',
         });
 
         try {
@@ -461,63 +498,114 @@ export const AutoBarcodeScanner: React.FC<AutoBarcodeScannerProps> = ({
         }
 
         if (nativeDetector) {
-          videoElem.srcObject = stream;
-          await videoElem.play().catch(() => {});
+          // Even when BarcodeDetector exists, never trust it exclusively (many Android WebViews return [])
+          // We run BarcodeDetector first and always fall back to ZXing canvas decoding if nothing is found.
+        }
 
+        videoElem.srcObject = stream;
+        await videoElem.play().catch(() => {});
+
+        if (cancelled) return;
+        setCameraReady(true);
+
+        if (!scanCanvasRef.current) {
+          scanCanvasRef.current = document.createElement('canvas');
+        }
+        if (!rotatedCanvasRef.current) {
+          rotatedCanvasRef.current = document.createElement('canvas');
+        }
+
+        const zxingReader = new MultiFormatReader();
+        zxingReader.setHints(ZXING_HINTS);
+        let tickCount = 0;
+
+        const decodeCanvas = (canvas: HTMLCanvasElement): string | null => {
+          try {
+            const luminanceSource = new HTMLCanvasElementLuminanceSource(canvas);
+            const binaryBitmap = new BinaryBitmap(new HybridBinarizer(luminanceSource));
+            const result = zxingReader.decode(binaryBitmap);
+            const txt = result?.getText()?.trim();
+            return txt || null;
+          } catch {
+            return null;
+          }
+        };
+
+        const scanLoop = async () => {
           if (cancelled) return;
-          setCameraReady(true);
 
-          const detector = nativeDetector;
-          const scanLoop = async () => {
-            if (cancelled) return;
-            if (videoElem.readyState >= 2 && videoElem.videoWidth > 0) {
-              try {
-                const barcodes = await detector.detect(videoElem);
-                if (!cancelled && barcodes.length > 0) {
-                  const first = barcodes.find((b) => Boolean(b.rawValue));
+          if (videoElem.readyState >= 2 && videoElem.videoWidth > 0 && videoElem.videoHeight > 0) {
+            const canvas = scanCanvasRef.current!;
+            const maxDim = 960;
+            let targetW = videoElem.videoWidth;
+            let targetH = videoElem.videoHeight;
+            if (targetW > maxDim || targetH > maxDim) {
+              if (targetW >= targetH) {
+                targetH = Math.max(1, Math.round((targetH * maxDim) / targetW));
+                targetW = maxDim;
+              } else {
+                targetW = Math.max(1, Math.round((targetW * maxDim) / targetH));
+                targetH = maxDim;
+              }
+            }
+
+            if (canvas.width !== targetW || canvas.height !== targetH) {
+              canvas.width = targetW;
+              canvas.height = targetH;
+            }
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            if (ctx) {
+              ctx.drawImage(videoElem, 0, 0, targetW, targetH);
+
+              let decoded: string | null = null;
+
+              if (nativeDetector) {
+                try {
+                  const barcodes = await nativeDetector.detect(canvas);
+                  const first = barcodes.find((b) => Boolean(b.rawValue?.trim()));
                   if (first?.rawValue) {
-                    processBarcode(first.rawValue, false);
+                    decoded = first.rawValue.trim();
                   }
+                } catch {
+                  // Fall back silently to ZXing
                 }
-              } catch {
-                // ignore transient frame decode errors
+              }
+
+              if (!decoded) {
+                decoded = decodeCanvas(canvas);
+              }
+
+              // Every 2nd miss, check 90-degree rotated frame for vertical 1D barcodes
+              if (!decoded && tickCount % 2 === 1) {
+                const rotCanvas = rotatedCanvasRef.current!;
+                if (rotCanvas.width !== targetH || rotCanvas.height !== targetW) {
+                  rotCanvas.width = targetH;
+                  rotCanvas.height = targetW;
+                }
+                const rotCtx = rotCanvas.getContext('2d', { willReadFrequently: true });
+                if (rotCtx) {
+                  rotCtx.save();
+                  rotCtx.translate(targetH / 2, targetW / 2);
+                  rotCtx.rotate(Math.PI / 2);
+                  rotCtx.drawImage(canvas, -targetW / 2, -targetH / 2);
+                  rotCtx.restore();
+                  decoded = decodeCanvas(rotCanvas);
+                }
+              }
+
+              if (!cancelled && decoded) {
+                processBarcode(decoded, false);
               }
             }
-            if (!cancelled) {
-              rafTimerRef.current = window.setTimeout(scanLoop, 70);
-            }
-          };
-
-          rafTimerRef.current = window.setTimeout(scanLoop, 70);
-        } else {
-          // Fast ZXing stream decoder reusing the validated MediaStream
-          const reader = new BrowserMultiFormatReader(ZXING_HINTS, {
-            delayBetweenScanAttempts: 75,
-            delayBetweenScanSuccess: 300,
-          });
-
-          const controls = await reader.decodeFromStream(
-            stream,
-            videoElem,
-            (result) => {
-              if (result && !cancelled) {
-                processBarcode(result.getText(), false);
-              }
-            }
-          );
-
-          if (cancelled) {
-            try {
-              Promise.resolve(controls.stop()).catch(() => {});
-            } catch {
-              // ignore
-            }
-            return;
           }
 
-          controlsRef.current = controls;
-          setCameraReady(true);
-        }
+          tickCount += 1;
+          if (!cancelled) {
+            rafTimerRef.current = window.setTimeout(scanLoop, 120);
+          }
+        };
+
+        rafTimerRef.current = window.setTimeout(scanLoop, 90);
       } catch (err) {
         if (cancelled) return;
         setCameraReady(false);
@@ -559,25 +647,54 @@ export const AutoBarcodeScanner: React.FC<AutoBarcodeScannerProps> = ({
 
     let buffer = '';
     let lastKeyTime = 0;
+    let idleTimer: number | null = null;
+
+    const clearBufferLater = () => {
+      if (idleTimer !== null) {
+        window.clearTimeout(idleTimer);
+      }
+      idleTimer = window.setTimeout(() => {
+        buffer = '';
+        idleTimer = null;
+      }, 450);
+    };
 
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
+        return;
+      }
+
+      // Skip pure modifier keys without clearing buffered characters
+      if (
+        e.key === 'Shift' ||
+        e.key === 'Control' ||
+        e.key === 'Alt' ||
+        e.key === 'Meta' ||
+        e.key === 'CapsLock' ||
+        e.key === 'Process' ||
+        e.key === 'Dead'
+      ) {
         return;
       }
 
       const now = Date.now();
-      if (now - lastKeyTime > 120) {
+      if (now - lastKeyTime > 400) {
         buffer = '';
       }
       lastKeyTime = now;
 
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' || e.key === 'Tab') {
         if (buffer.length >= 4) {
           e.preventDefault();
+          e.stopPropagation();
           const scanned = buffer;
           buffer = '';
+          if (idleTimer !== null) {
+            window.clearTimeout(idleTimer);
+            idleTimer = null;
+          }
           processBarcode(scanned, false);
         } else {
           buffer = '';
@@ -585,13 +702,21 @@ export const AutoBarcodeScanner: React.FC<AutoBarcodeScannerProps> = ({
         return;
       }
 
-      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        buffer += e.key;
+      const char = extractScannerChar(e);
+      if (char) {
+        buffer += char;
+        clearBufferLater();
       }
     };
 
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    // Use capture phase so a focused button in the POS does not swallow Enter/Tab from USB scanners
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown, true);
+      if (idleTimer !== null) {
+        window.clearTimeout(idleTimer);
+      }
+    };
   }, [active, processBarcode]);
 
   const handleSwitchCamera = () => {
@@ -783,6 +908,19 @@ export const AutoBarcodeScanner: React.FC<AutoBarcodeScannerProps> = ({
             <Search className="w-3.5 h-3.5" />
             <span className="hidden xl:inline">EAN</span>
           </button>
+
+          {onOpenScaleOcr && (
+            <button
+              type="button"
+              onClick={onOpenScaleOcr}
+              title="Fotografa scontrino bilancia per estrarre le singole righe"
+              aria-label="Leggi righe scontrino bilancia da foto"
+              className="h-9 px-2.5 rounded-xl border border-orange-200 bg-orange-50 hover:bg-orange-100 text-orange-800 text-xs font-extrabold flex items-center gap-1.5 active:scale-95 transition-all whitespace-nowrap"
+            >
+              <ReceiptText className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Foto Righe</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -793,7 +931,7 @@ export const AutoBarcodeScanner: React.FC<AutoBarcodeScannerProps> = ({
             type="text"
             value={manualCode}
             onChange={(e) => setManualCode(e.target.value)}
-            placeholder="Digita codice a barre o N° comanda (es. 7750)..."
+            placeholder="Digita EAN, bilancia (es. 2000000004129) o N° comanda..."
             className="flex-1 h-10 px-3 rounded-xl border border-stone-300 font-mono-num text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
           />
           <button

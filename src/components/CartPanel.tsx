@@ -9,7 +9,6 @@ import {
   ExternalLink,
   MessageCircle,
   Minus,
-  Phone,
   Plus,
   Printer,
   Receipt,
@@ -139,9 +138,6 @@ export function CartPanel({
   const [showLunchSlots, setShowLunchSlots] = useState(
     initialFormDraft?.showLunchSlots ?? false
   );
-  const [sameDayCallConfirmed, setSameDayCallConfirmed] = useState(
-    initialFormDraft?.sameDayCallConfirmed ?? false
-  );
   const [formError, setFormError] = useState('');
   const [printNotice, setPrintNotice] = useState('');
   const [copiedReceipt, setCopiedReceipt] = useState(false);
@@ -157,7 +153,7 @@ export function CartPanel({
       pickupDate,
       pickupTime,
       showLunchSlots,
-      sameDayCallConfirmed,
+      sameDayCallConfirmed: false,
     });
   }, [
     serviceMode,
@@ -168,7 +164,6 @@ export function CartPanel({
     pickupDate,
     pickupTime,
     showLunchSlots,
-    sameDayCallConfirmed,
   ]);
 
   useEffect(() => {
@@ -201,7 +196,6 @@ export function CartPanel({
       ? serviceMode
       : 'asporto';
   const requiresTableNumber = !isSubito && effectiveServiceMode === 'tavolo' && isSameDayOrder;
-  const isSameDayEveningOrder = !isSubito && hasEveningWindowItems && isSameDayOrder;
 
   const prevHasEveningRef = useRef(false);
 
@@ -243,8 +237,6 @@ export function CartPanel({
       if (pickupTime && !isTimeWithinEveningWindow(pickupTime)) {
         setPickupTime('');
       }
-    } else if (!hasEveningWindowItems) {
-      setSameDayCallConfirmed(false);
     }
     prevHasEveningRef.current = hasEveningWindowItems;
   }, [hasEveningWindowItems, pickupTime]);
@@ -352,7 +344,6 @@ export function CartPanel({
       setCustomerPhone('');
       setPickupDate('');
       setPickupTime('');
-      setSameDayCallConfirmed(false);
       return;
     }
 
@@ -442,13 +433,6 @@ export function CartPanel({
       return;
     }
 
-    if (isSameDayEveningOrder && !sameDayCallConfirmed) {
-      setFormError(
-        `Per ordinare panzerotti o patatine nella stessa giornata chiama il ${BRAND_PHONE} e conferma la chiamata qui sotto.`
-      );
-      return;
-    }
-
     const phoneDigits = customerPhone.replace(/\D/g, '');
     if (phoneDigits.length < 6) {
       setFormError('Inserisci obbligatoriamente un numero di telefono valido per confermare l’ordine.');
@@ -465,7 +449,7 @@ export function CartPanel({
       pickupDate: formattedDate,
       pickupDateIso: effectivePickupDate,
       pickupTime: pickupTime.trim(),
-      sameDayCallRequired: isSameDayEveningOrder,
+      sameDayCallRequired: false,
     });
     setIsSubito(false);
     setServiceMode(null);
@@ -474,7 +458,6 @@ export function CartPanel({
     setCustomerPhone('');
     setPickupDate('');
     setPickupTime('');
-    setSameDayCallConfirmed(false);
   };
 
   const handlePrintReceipt = () => {
@@ -655,20 +638,6 @@ export function CartPanel({
             <div className="flex justify-between text-zinc-600">
               <span>Telefono</span>
               <span className="font-mono text-zinc-900">{latestReceipt.customerPhone}</span>
-            </div>
-          )}
-          {latestReceipt.sameDayCallRequired && (
-            <div className="rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-950 space-y-1.5">
-              <p className="font-semibold">
-                Conferma telefonica in giornata richiesta ({BRAND_PHONE})
-              </p>
-              <a
-                href={`tel:+39${BRAND_PHONE}`}
-                className="inline-flex items-center gap-1.5 font-mono font-bold text-red-700 hover:underline"
-              >
-                <Phone className="w-3.5 h-3.5" />
-                <span>Chiama {BRAND_PHONE}</span>
-              </a>
             </div>
           )}
           {latestReceipt.kitchenNotes && (
@@ -940,7 +909,6 @@ export function CartPanel({
                   type="button"
                   onClick={() => {
                     setPickupDate(tomorrowIso);
-                    setSameDayCallConfirmed(false);
                     setFormError('');
                   }}
                   className={`px-2 py-1.5 rounded text-[11px] font-medium border transition-colors ${
@@ -959,9 +927,6 @@ export function CartPanel({
                 value={effectivePickupDate}
                 onChange={(e) => {
                   setPickupDate(e.target.value);
-                  if (e.target.value !== todayIso) {
-                    setSameDayCallConfirmed(false);
-                  }
                   setFormError('');
                 }}
                 aria-label="Seleziona giorno di prenotazione"
@@ -1025,7 +990,6 @@ export function CartPanel({
                         setServiceMode('asporto');
                         setPickupDate(todayIso);
                         setPickupTime('');
-                        setSameDayCallConfirmed(false);
                         setFormError('');
                       }}
                       aria-pressed={isSubito}
@@ -1114,7 +1078,6 @@ export function CartPanel({
                         setServiceMode('asporto');
                         setPickupDate(todayIso);
                         setPickupTime('');
-                        setSameDayCallConfirmed(false);
                         setFormError('');
                       }}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border-2 border-amber-500 bg-amber-100 hover:bg-amber-200 text-amber-950 text-[11px] font-extrabold tracking-wide whitespace-nowrap"
@@ -1154,13 +1117,16 @@ export function CartPanel({
               </div>
 
               {(panzerottiCount > 0 || pizzeCount > 0) && (
-                <div className="rounded-lg border border-zinc-200 bg-white px-2.5 py-2 text-[11px] text-zinc-700 space-y-0.5">
+                <div className="rounded-lg border border-zinc-200 bg-white px-2.5 py-2 text-[11px] text-zinc-700 space-y-1">
                   {panzerottiCount > 0 && (
                     <p>
-                      <strong>Fritti (panzerotti):</strong> max{' '}
+                      <strong>Panzerotti:</strong> max{' '}
                       <span className="font-mono">{PANZEROTTI_SLOT_CAPACITY}</span> ogni 15 min
                       {requiredPanzIntervals > 1 && (
-                        <span> · Questo ordine impegna {requiredPanzIntervals} fasce</span>
+                        <span>
+                          {' '}
+                          · Ordine di {panzerottiCount} pz: copre automaticamente {requiredPanzIntervals} fasce successive
+                        </span>
                       )}
                     </p>
                   )}
@@ -1197,7 +1163,6 @@ export function CartPanel({
                     type="button"
                     onClick={() => {
                       setPickupDate(tomorrowIso);
-                      setSameDayCallConfirmed(false);
                       setFormError('');
                     }}
                     className="shrink-0 px-2 py-1 rounded bg-zinc-900 text-white font-semibold hover:bg-zinc-800 whitespace-nowrap"
@@ -1283,39 +1248,6 @@ export function CartPanel({
                 </p>
               )}
             </div>
-            )}
-
-            {/* Same-day phone call requirement for Panzerotti & Patatine */}
-            {isSameDayEveningOrder && (
-              <div className="rounded-lg border border-red-200 bg-red-50/80 p-3 space-y-2">
-                <p className="text-xs font-semibold text-red-900">
-                  Chiamata richiesta per ordini nella stessa giornata
-                </p>
-                <p className="text-[11px] text-red-800 leading-relaxed">
-                  Per prenotare panzerotti o patatine oggi (19:00 – 23:00), chiama prima il panificio per conferma.
-                </p>
-                <a
-                  href={`tel:+39${BRAND_PHONE}`}
-                  className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-red-700 hover:bg-red-800 text-white text-xs font-semibold transition-colors whitespace-nowrap"
-                >
-                  <Phone className="w-3.5 h-3.5 shrink-0" />
-                  <span>Chiama ora {BRAND_PHONE}</span>
-                </a>
-                <label className="flex items-start gap-2 text-xs text-zinc-900 cursor-pointer pt-1">
-                  <input
-                    type="checkbox"
-                    checked={sameDayCallConfirmed}
-                    onChange={(e) => {
-                      setSameDayCallConfirmed(e.target.checked);
-                      setFormError('');
-                    }}
-                    className="mt-0.5 w-4 h-4 accent-red-700 rounded shrink-0"
-                  />
-                  <span>
-                    Confermo di aver chiamato / chiamare il <strong>{BRAND_PHONE}</strong> per il ritiro in giornata
-                  </span>
-                </label>
-              </div>
             )}
 
             {/* Phone (optional when SUBITO) + Customer Name */}

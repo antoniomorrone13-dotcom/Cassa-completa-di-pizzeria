@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { MessageSquarePlus, Trash2, X } from 'lucide-react';
 import { QUICK_NOTES } from '../data/initialProducts';
 import { CartItem } from '../types/pos';
@@ -13,15 +13,23 @@ interface NoteModalProps {
 export const NoteModal: React.FC<NoteModalProps> = ({ item, onSave, onClose }) => {
   const [selectedNotes, setSelectedNotes] = useState<string[]>([]);
   const [customNote, setCustomNote] = useState<string>('');
+  const initializedLineIdRef = useRef<string | null>(null);
+  const itemLineId = item?.lineId ?? null;
 
   useEffect(() => {
-    if (item) {
-      const presets = item.notes.filter((n) => QUICK_NOTES.includes(n));
-      const custom = item.notes.filter((n) => !QUICK_NOTES.includes(n)).join(', ');
-      setSelectedNotes(presets);
-      setCustomNote(custom);
+    if (!item || !itemLineId) {
+      initializedLineIdRef.current = null;
+      return;
     }
-  }, [item]);
+    if (initializedLineIdRef.current === itemLineId) {
+      return;
+    }
+    initializedLineIdRef.current = itemLineId;
+    const presets = item.notes.filter((n) => QUICK_NOTES.includes(n));
+    const custom = item.notes.filter((n) => !QUICK_NOTES.includes(n)).join(', ');
+    setSelectedNotes(presets);
+    setCustomNote(custom);
+  }, [item, itemLineId]);
 
   if (!item) return null;
 

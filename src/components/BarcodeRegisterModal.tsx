@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FolderPlus, ScanBarcode, X } from 'lucide-react';
 import { CATEGORIES } from '../data/initialProducts';
 import { Category, Product, SaleUnit, VatMode, VatRate } from '../types/pos';
@@ -47,19 +47,27 @@ export const BarcodeRegisterModal: React.FC<BarcodeRegisterModalProps> = ({
     DEFAULT_VAT_BY_CATEGORY[defaultCategory || 'Bevande'] || 10
   );
   const [formError, setFormError] = useState<string | null>(null);
+  const initializedBarcodeRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (barcode) {
-      const fallbackCat = defaultCategory || categoryOptions[0] || 'Bevande';
-      setName('');
-      setPrice('');
-      setStock('10');
-      setUnit('pz');
-      setCategory(fallbackCat);
-      setVatRate(DEFAULT_VAT_BY_CATEGORY[fallbackCat] || 10);
-      setFormError(null);
+    if (!barcode) {
+      initializedBarcodeRef.current = null;
+      return;
     }
-  }, [barcode, defaultCategory, categoryOptions]);
+    if (initializedBarcodeRef.current === barcode) {
+      return;
+    }
+    initializedBarcodeRef.current = barcode;
+    const fallbackCat = defaultCategory || categoryOptions[0] || 'Bevande';
+    setName('');
+    setPrice('');
+    setStock('10');
+    setUnit('pz');
+    setCategory(fallbackCat);
+    setVatRate(DEFAULT_VAT_BY_CATEGORY[fallbackCat] || 10);
+    setFormError(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [barcode]);
 
   if (!barcode) return null;
 

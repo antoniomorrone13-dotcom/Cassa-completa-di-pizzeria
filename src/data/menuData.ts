@@ -143,7 +143,7 @@ export const INITIAL_MENU_ITEMS: MenuItem[] = [
     id: 'fritto-panzerotto-fritto',
     name: 'Panzerotto Fritto',
     category: 'Fritti',
-    description: 'Classico panzerotto dorato fritto ripieno di pomodoro e mozzarella · Prenotabile 19:00–23:00 (con chiamata in giornata).',
+    description: 'Classico panzerotto dorato fritto ripieno di pomodoro e mozzarella · Prenotabile 19:00–23:00 (max 20 panzerotti ogni 15 min).',
     baseIngredients: ['Pomodoro', 'Mozzarella'],
     price: 3.0,
     allergens: ['G', 'L'],
@@ -153,13 +153,13 @@ export const INITIAL_MENU_ITEMS: MenuItem[] = [
     eveningWindowOnly: true,
     image: '/src/assets/images/fritto_panzerotto_pugliese_1795941035950.jpg',
     motif: 'calzone',
-    highlight: '19:00–23:00 · Chiamata oggi',
+    highlight: '19:00–23:00 · Max 20/15 min',
   },
   {
     id: 'fritto-panzerotto-forno',
     name: 'Panzerotto al Forno',
     category: 'Fritti',
-    description: 'Panzerotto cotto al forno con pomodoro e mozzarella filante · Prenotabile 19:00–23:00 (con chiamata in giornata).',
+    description: 'Panzerotto cotto al forno con pomodoro e mozzarella filante · Prenotabile 19:00–23:00 (max 20 panzerotti ogni 15 min).',
     baseIngredients: ['Pomodoro', 'Mozzarella'],
     price: 3.5,
     allergens: ['G', 'L'],
@@ -169,13 +169,13 @@ export const INITIAL_MENU_ITEMS: MenuItem[] = [
     eveningWindowOnly: true,
     image: '/src/assets/images/fritto_panzerotto_pugliese_1795941035950.jpg',
     motif: 'calzone',
-    highlight: '19:00–23:00 · Chiamata oggi',
+    highlight: '19:00–23:00 · Max 20/15 min',
   },
   {
     id: 'fritto-panzerotto-vuoto',
     name: 'Panzerotto Vuoto',
     category: 'Fritti',
-    description: 'Pasta di panzerotto fritta vuota, personalizzabile con aggiunte · Prenotabile 19:00–23:00 (con chiamata in giornata).',
+    description: 'Pasta di panzerotto fritta vuota, personalizzabile con aggiunte · Prenotabile 19:00–23:00 (max 20 panzerotti ogni 15 min).',
     baseIngredients: [],
     price: 1.5,
     allergens: ['G'],
@@ -185,13 +185,13 @@ export const INITIAL_MENU_ITEMS: MenuItem[] = [
     eveningWindowOnly: true,
     image: '/src/assets/images/fritto_panzerotto_pugliese_1795941035950.jpg',
     motif: 'calzone',
-    highlight: '19:00–23:00 · Chiamata oggi',
+    highlight: '19:00–23:00 · Max 20/15 min',
   },
   {
     id: 'fritto-panzerotto-rosso',
     name: 'Panzerotto Rosso',
     category: 'Fritti',
-    description: 'Panzerotto fritto con salsa di pomodoro, senza mozzarella · Prenotabile 19:00–23:00 (con chiamata in giornata).',
+    description: 'Panzerotto fritto con salsa di pomodoro, senza mozzarella · Prenotabile 19:00–23:00 (max 20 panzerotti ogni 15 min).',
     baseIngredients: ['Pomodoro'],
     price: 2.0,
     allergens: ['G'],
@@ -207,7 +207,7 @@ export const INITIAL_MENU_ITEMS: MenuItem[] = [
     id: 'fritto-patatine',
     name: 'Patatine Fritte',
     category: 'Fritti',
-    description: 'Patatine fritte croccanti Piccola (€ 3,00) o Grande (€ 5,00) · Prenotabile 19:00–23:00 (con chiamata in giornata).',
+    description: 'Patatine fritte croccanti Piccola (€ 3,00) o Grande (€ 5,00) · Prenotabile 19:00–23:00.',
     price: 3.0,
     variants: [
       { id: 'piccola', label: 'Piccola', price: 3.0 },
@@ -605,6 +605,34 @@ export function isNextDayBookingItem(item: MenuItem): boolean {
   );
 }
 
+export function normalizePanzerottiPatatineMenuCopy(items: MenuItem[]): MenuItem[] {
+  return items.map((item) => {
+    const isPanzerotto = item.id.startsWith('fritto-panzerotto-') || item.name.toLowerCase().includes('panzerott');
+    const isPatatine = item.id === 'fritto-patatine' || item.name.toLowerCase().includes('patatine');
+    if (!isPanzerotto && !isPatatine) return item;
+
+    let description = item.description
+      .replace(/\s*\(con chiamata in giornata\)/gi, isPanzerotto ? ' (max 20 panzerotti ogni 15 min)' : '')
+      .replace(/\s*·?\s*con chiamata in giornata\.?/gi, '')
+      .replace(/\.+$/, '.');
+    if (isPanzerotto && !description.includes('20 panzerotti') && description.includes('19:00')) {
+      description = description.replace(/\.$/, '') + ' (max 20 panzerotti ogni 15 min).';
+    }
+
+    const highlight =
+      item.highlight && /chiamata/i.test(item.highlight)
+        ? isPanzerotto
+          ? '19:00–23:00 · Max 20/15 min'
+          : 'Piccola / Grande · 19:00–23:00'
+        : item.highlight;
+
+    if (description === item.description && highlight === item.highlight) {
+      return item;
+    }
+    return { ...item, description, highlight };
+  });
+}
+
 export function isEveningWindowItem(item: MenuItem): boolean {
   return Boolean(
     item.eveningWindowOnly ||
@@ -886,7 +914,8 @@ function canFitAcrossSlots(
   startMin: number,
   qty: number,
   slotCapacity: number,
-  maxSlotMin: number
+  maxSlotMin: number,
+  allowOverflowBeyondMax = false
 ): boolean {
   if (qty <= 0) return true;
   const firstUsed = usedMap.get(startMin) ?? 0;
@@ -896,17 +925,16 @@ function canFitAcrossSlots(
 
   let remaining = qty;
   let current = startMin;
-  while (remaining > 0) {
-    if (current > maxSlotMin) return false;
+  let safety = 0;
+  while (remaining > 0 && safety < 48) {
+    if (!allowOverflowBeyondMax && current > maxSlotMin) return false;
     const used = usedMap.get(current) ?? 0;
     const free = Math.max(0, slotCapacity - used);
-    if (remaining > slotCapacity && current === startMin && free < slotCapacity) {
-      return false;
-    }
     remaining -= free;
     current += SLOT_INTERVAL_MINUTES;
+    safety += 1;
   }
-  return true;
+  return remaining <= 0;
 }
 
 export function isSlotAvailableForCart(
@@ -930,20 +958,27 @@ export function isSlotAvailableForCart(
   const panzUsed = snapshot.panzerottiUsed.get(startMin) ?? 0;
   const pizzeUsed = snapshot.pizzeUsed.get(startMin) ?? 0;
 
-  const panzOk = canFitAcrossSlots(
-    snapshot.panzerottiUsed,
-    startMin,
-    cartPanzQty,
-    PANZEROTTI_SLOT_CAPACITY,
-    maxMin
-  );
-  if (!panzOk) {
-    return {
-      available: false,
-      panzUsed,
-      pizzeUsed,
-      reason: `Limite panzerotti raggiunto per questo intervallo (${panzUsed}/${PANZEROTTI_SLOT_CAPACITY} ogni 15 min)`,
-    };
+  if (cartPanzQty > 0) {
+    const panzOk = canFitAcrossSlots(
+      snapshot.panzerottiUsed,
+      startMin,
+      cartPanzQty,
+      PANZEROTTI_SLOT_CAPACITY,
+      maxMin,
+      cartPanzQty > PANZEROTTI_SLOT_CAPACITY
+    );
+    if (!panzOk) {
+      const remaining = Math.max(0, PANZEROTTI_SLOT_CAPACITY - panzUsed);
+      return {
+        available: false,
+        panzUsed,
+        pizzeUsed,
+        reason:
+          remaining > 0 && cartPanzQty <= PANZEROTTI_SLOT_CAPACITY
+            ? `Disponibili ancora ${remaining} panzerotti su ${PANZEROTTI_SLOT_CAPACITY} in questa fascia (${panzUsed}/${PANZEROTTI_SLOT_CAPACITY})`
+            : `Limite panzerotti raggiunto per questo intervallo (${panzUsed}/${PANZEROTTI_SLOT_CAPACITY} ogni 15 min)`,
+      };
+    }
   }
 
   const pizzeOk = canFitAcrossSlots(

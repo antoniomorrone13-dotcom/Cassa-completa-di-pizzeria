@@ -59,6 +59,7 @@ import {
   getOrderStatusForStation,
   isOrderExpiredForDeletion,
   mergeExtraToppingsWithDefaults,
+  normalizePanzerottiPatatineMenuCopy,
   partitionExpiredOrders,
 } from '../data/menuData';
 import { AllergenInlineList, AllergenLegendBar } from './AllergenBadge';
@@ -102,7 +103,7 @@ function loadStoredMenu(): MenuItem[] {
     if (raw) {
       const parsed = JSON.parse(raw) as unknown;
       if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed as MenuItem[];
+        return normalizePanzerottiPatatineMenuCopy(parsed as MenuItem[]);
       }
     }
     const prevRaw = window.localStorage.getItem(PREVIOUS_MENU_STORAGE_KEY);
@@ -135,7 +136,7 @@ function loadStoredMenu(): MenuItem[] {
         });
         const existingIds = new Set(migrated.map((m) => m.id));
         const newItems = INITIAL_MENU_ITEMS.filter((m) => !existingIds.has(m.id));
-        return [...newItems, ...migrated];
+        return normalizePanzerottiPatatineMenuCopy([...newItems, ...migrated]);
       }
     }
     return INITIAL_MENU_ITEMS;
@@ -343,12 +344,6 @@ export function ListinoPizzeriaApp({
     loadStoredLatestReceiptId
   );
 
-  const isEditingSelection =
-    activeModalItem !== null || orderEditorState.isOpen || cartItems.length > 0;
-  const isEditingSelectionRef = useRef<boolean>(isEditingSelection);
-  isEditingSelectionRef.current = isEditingSelection;
-  const [printTargetReceipt, setPrintTargetReceipt] = useState<OrderReceipt | null>(null);
-
   const [isMobileCartOpen, setIsMobileCartOpen] = useState(false);
   const [isAssistantOpen, setIsAssistantOpen] = useState(false);
   const [isQrOpen, setIsQrOpen] = useState(false);
@@ -357,6 +352,15 @@ export function ListinoPizzeriaApp({
   const [subRegistryView, setSubRegistryView] = useState<SubRegistryView | null>(null);
   const [isManagerUnlocked, setIsManagerUnlocked] = useState(false);
   const [heroImgError, setHeroImgError] = useState(false);
+
+  const isEditingSelection =
+    activeModalItem !== null ||
+    orderEditorState.isOpen ||
+    cartItems.length > 0 ||
+    isManagerOpen;
+  const isEditingSelectionRef = useRef<boolean>(isEditingSelection);
+  isEditingSelectionRef.current = isEditingSelection;
+  const [printTargetReceipt, setPrintTargetReceipt] = useState<OrderReceipt | null>(null);
 
   useEffect(() => {
     const syncRoute = () => {
@@ -484,11 +488,12 @@ export function ListinoPizzeriaApp({
 
     const applyIncomingMenuConfig = (config: MenuConfigRecord | null) => {
       if (!config || isEditingSelectionRef.current) return;
+      const normalizedIncoming = normalizePanzerottiPatatineMenuCopy(config.menuItems);
       if (
-        config.menuItems.length > 0 &&
-        JSON.stringify(config.menuItems) !== JSON.stringify(menuItemsRef.current)
+        normalizedIncoming.length > 0 &&
+        JSON.stringify(normalizedIncoming) !== JSON.stringify(menuItemsRef.current)
       ) {
-        setMenuItems(config.menuItems);
+        setMenuItems(normalizedIncoming);
       }
       if (config.heroImage && config.heroImage !== heroImageRef.current) {
         setHeroImage(config.heroImage);
@@ -2299,11 +2304,6 @@ export function ListinoPizzeriaApp({
                   .filter(Boolean)
                   .join(' · ')}
               </strong>
-            </div>
-          )}
-          {printableReceipt.sameDayCallRequired && (
-            <div>
-              <strong>CHIAMATA IN GIORNATA: Tel. {BRAND_PHONE}</strong>
             </div>
           )}
           {printableReceipt.customerName && <div>Cliente: {printableReceipt.customerName}</div>}

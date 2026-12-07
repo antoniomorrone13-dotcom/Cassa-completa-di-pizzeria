@@ -6,7 +6,7 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   CashSessionError,
   closeCashSession,
@@ -67,6 +67,29 @@ interface ChatRequestBody {
   menuContext?: MenuContextItem[];
   highThinking?: boolean;
 }
+
+interface ScaleOcrLine {
+  label: string;
+  unit: 'pz' | 'kg';
+  quantity: number;
+  grams: number;
+  unitPrice: number;
+  lineTotal: number;
+}
+
+interface ScaleOcrResponsePayload {
+  receiptTotal: number;
+  barcode: string;
+  operatorInfo: string;
+  lines: ScaleOcrLine[];
+}
+
+const ALLOWED_OCR_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+]);
 
 function handleRouteError(res: Response, error: unknown, fallbackMessage: string) {
   if (error instanceof CashSessionError) {
@@ -417,7 +440,7 @@ async function createServer() {
     next();
   });
 
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '6mb' }));
 
   // --- Listino Pizzeria: Chef AI Chat ---
   app.post('/api/chat', async (req, res) => {
@@ -462,7 +485,7 @@ Aiuta i clienti a:
 2. Gestire allergie e intolleranze (es. opzioni senza lattosio con Marinara, Panzerotto Rosso o aggiunta Mozzarella senza lattosio +1,50€, evitando glutine se necessario). Nota: per le pizze è disponibile solo Impasto Classico (incluso).
 3. Suggerire personalizzazioni:
    - Pizze (rimozione ingredienti di base oppure extra: MOZZARELLA DI BUFALA +2,00€, MOZZARELLA SENZA LATTOSIO +1,50€, OLIVE +1,00€, FUNGHI CHAMPIGNON FRESCHI +1,00€, TONNO +1,50€, CIPOLLA +0,50€, PROSCIUTTO COTTO +1,50€, PROSCIUTTO CRUDO +2,00€, ALICI +1,50€, CAPPERI +0,50€, ORIGANO +0,50€, SALAME DOLCE +1,50€, SALAME PICCANTE +1,50€).
-   - Panzerotti (aggiunte +0,50€ ciascuna: MORTADELLA, SALAME DOLCE, SALAME PICCANTE, PROSCIUTTO COTTO) e Patatine fritte (Piccola €3,00 / Grande €5,00): prenotabili dalle 19:00 alle 23:00; se l'ordine è per la stessa giornata è richiesta chiamata al 3287212060.
+   - Panzerotti (aggiunte +0,50€ ciascuna: MORTADELLA, SALAME DOLCE, SALAME PICCANTE, PROSCIUTTO COTTO) e Patatine fritte (Piccola €3,00 / Grande €5,00): prenotabili dalle 19:00 alle 23:00 direttamente senza chiamata obbligatoria, con limite massimo di 20 panzerotti ogni 15 minuti.
    - Fritti al peso (Polpette di carne €25/kg, Crocchette di patate €15/kg, Supplì di riso €15/kg in porzioni a partire da 250 g e multipli di 250 g).
    - Teglie Focaccia 40x60 cm (Rossa €18, Barese €20, Margherita €22, Capricciosa €25, Diavola €25, Wurstel e Patatine €25), ordinabili intere o miste in due varianti (1/2 + 1/2), prenotabili dal giorno successivo.
    - Focaccia Ripiena in teglia (Teglia Prosciutto e Mozzarella €25, Teglia Cipolla e Olive €25), prenotabili dal giorno successivo.
@@ -538,6 +561,249 @@ ${menuSummary}`;
       }
 
       res.status(status >= 400 && status < 600 ? status : 500).json({
+        error: rawMessage,
+      });
+    }
+  });
+
+  // --- Punto Cassa POS: Lettura OCR Righe Scontrino Bilancia ---
+  app.post('/api/bilancia/leggi-scontrino', async (req, res) => {
+    try {
+      const rawImage =
+        typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
+      const rawMime =
+        typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().toLowerCase() : '';
+
+      if (!rawImage) {
+        return res.status(400).json({
+          error: 'Immagine dello scontrino mancante. Scatta o carica una foto leggibile.',
+        });
+      }
+
+      let mimeType = rawMime || 'image/jpeg';
+      let base64Data = rawImage;
+      const dataUrlMatch = rawImage.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
+      if (dataUrlMatch) {
+        mimeType = dataUrlMatch[1].toLowerCase();
+        base64Data = dataUrlMatch[2];
+      }
+
+      if (mimeType === 'image/jpg') {
+        mimeType = 'image/jpeg';
+      }
+      if (!ALLOWED_OCR_MIME_TYPES.has(mimeType)) {
+        return res.status(400).json({
+          error: 'Formato immagine non supportato. Usa JPG, PNG o WebP.',
+        });
+      }
+
+      base64Data = base64Data.replace(/\s+/g, '');
+      if (base64Data.length < 64) {
+        return res.status(400).json({
+          error: 'Immagine non valida o vuota.',
+        });
+      }
+
+      const ai = getGeminiClient();
+      if (!ai) {
+        return res.status(500).json({
+          error: 'Chiave API Gemini non configurata nel pannello Settings > Secrets.',
+        });
+      }
+
+      const prompt = `Analizza questa foto di uno scontrino di bilancia commerciale italiana (es. bilancia da panificio, gastronomia, salumeria o banco alimentari) ed estrai TUTTE le singole righe di vendita stampate.
+
+Regole precise per il parsing:
+1. Righe a PEZZO / PREZZO FISSO (es. "4,00 x 1 = 4,00" oppure "2,50 x 2 = 5,00" o "3,00  1  3,00"):
+   - unit: "pz"
+   - quantity: numero intero dei pezzi (es. 1 o 2; default 1 se non indicato)
+   - grams: 0
+   - unitPrice: prezzo unitario singolo pezzo in euro (es. 4.00)
+   - lineTotal: totale della riga in euro (es. 4.00)
+2. Righe a PESO (es. colonna "kg  €/kg  €" con "0,122  1,00  0,12" oppure "0,450 kg x 12,00 €/kg = 5,40"):
+   - unit: "kg"
+   - grams: peso convertito in GRAMMI interi (es. "0,122" kg -> 122 grammi; "1,250" kg -> 1250 grammi)
+   - quantity: 1
+   - unitPrice: prezzo al kg in €/kg (es. 1.00)
+   - lineTotal: importo totale della riga in euro (es. 0.12)
+3. Nome articolo ("label"):
+   - Se sulla riga o subito sopra compare il nome del prodotto stampato (es. "PANE CASARECCIO", "FOCACCIA", "PROSCIUTTO"), usa quel nome pulito in italiano.
+   - Se la bilancia NON stampa il nome ma solo peso/prezzo (come "4,00 x 1 = 4,00" o "0,122  1,00  0,12"), assegna un nome chiaro e conciso come "Articolo Banco (pz)" o "Articolo Banco (peso)" oppure "Voce Bilancia 1", "Voce Bilancia 2".
+4. Totale scontrino ("receiptTotal"):
+   - Leggi il totale finale stampato dopo "TOTALE €" (es. "NC 2 TOTALE € 4,12" -> 4.12). Se non leggibile, usa 0.
+5. "barcode": eventuali cifre del codice a barre stampate sotto (solo cifre, es. "2000000004129"), altrimenti "".
+6. "operatorInfo": eventuale riga operatore/banco (es. "OPERATORE: 4 BANCO 0"), altrimenti "".
+7. Non inventare righe non presenti nella foto. Converti sempre le virgole decimali italiane in numeri JSON con il punto.`;
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { text: prompt },
+              {
+                inlineData: {
+                  mimeType,
+                  data: base64Data,
+                },
+              },
+            ],
+          },
+        ],
+        config: {
+          thinkingConfig: {
+            thinkingLevel: ThinkingLevel.LOW,
+          },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              receiptTotal: { type: Type.NUMBER },
+              barcode: { type: Type.STRING },
+              operatorInfo: { type: Type.STRING },
+              lines: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    label: { type: Type.STRING },
+                    unit: { type: Type.STRING },
+                    quantity: { type: Type.INTEGER },
+                    grams: { type: Type.INTEGER },
+                    unitPrice: { type: Type.NUMBER },
+                    lineTotal: { type: Type.NUMBER },
+                  },
+                  required: ['label', 'unit', 'quantity', 'grams', 'unitPrice', 'lineTotal'],
+                },
+              },
+            },
+            required: ['receiptTotal', 'barcode', 'operatorInfo', 'lines'],
+          },
+        },
+      });
+
+      const rawText = response.text?.trim();
+      if (!rawText) {
+        return res.status(502).json({
+          error: 'Nessuna risposta ricevuta dal servizio OCR Gemini. Riprova con una foto più nitida.',
+        });
+      }
+
+      let parsed: Partial<ScaleOcrResponsePayload>;
+      try {
+        parsed = JSON.parse(rawText) as Partial<ScaleOcrResponsePayload>;
+      } catch {
+        return res.status(502).json({
+          error: 'Risposta OCR non interpretabile. Riprova inquadrando meglio lo scontrino.',
+        });
+      }
+
+      const rawLines = Array.isArray(parsed.lines) ? parsed.lines : [];
+      const sanitizedLines: ScaleOcrLine[] = rawLines
+        .map((row, idx): ScaleOcrLine | null => {
+          const unit: 'pz' | 'kg' = row?.unit === 'kg' ? 'kg' : 'pz';
+          const unitPrice =
+            typeof row?.unitPrice === 'number' && Number.isFinite(row.unitPrice)
+              ? Math.max(0, Math.round(row.unitPrice * 100) / 100)
+              : 0;
+          const lineTotal =
+            typeof row?.lineTotal === 'number' && Number.isFinite(row.lineTotal)
+              ? Math.max(0, Math.round(row.lineTotal * 100) / 100)
+              : 0;
+          const grams =
+            unit === 'kg'
+              ? Math.max(
+                  1,
+                  Math.round(
+                    typeof row?.grams === 'number' && Number.isFinite(row.grams)
+                      ? row.grams
+                      : 0
+                  )
+                )
+              : 0;
+          const quantity =
+            unit === 'pz'
+              ? Math.max(
+                  1,
+                  Math.round(
+                    typeof row?.quantity === 'number' && Number.isFinite(row.quantity)
+                      ? row.quantity
+                      : 1
+                  )
+                )
+              : 1;
+
+          const effectiveTotal =
+            lineTotal > 0
+              ? lineTotal
+              : unit === 'kg'
+                ? Math.round(((unitPrice * grams) / 1000) * 100) / 100
+                : Math.round(unitPrice * quantity * 100) / 100;
+
+          if (effectiveTotal <= 0 && unitPrice <= 0) {
+            return null;
+          }
+
+          const rawLabel = typeof row?.label === 'string' ? row.label.trim() : '';
+          const fallbackLabel =
+            unit === 'kg'
+              ? `Articolo Bilancia ${idx + 1} (peso)`
+              : `Articolo Bilancia ${idx + 1}`;
+
+          return {
+            label: rawLabel || fallbackLabel,
+            unit,
+            quantity,
+            grams,
+            unitPrice:
+              unitPrice > 0
+                ? unitPrice
+                : unit === 'pz'
+                  ? Math.round((effectiveTotal / quantity) * 100) / 100
+                  : Math.round((effectiveTotal / (grams / 1000)) * 100) / 100,
+            lineTotal: effectiveTotal,
+          };
+        })
+        .filter((item): item is ScaleOcrLine => item !== null);
+
+      const receiptTotal =
+        typeof parsed.receiptTotal === 'number' && Number.isFinite(parsed.receiptTotal)
+          ? Math.max(0, Math.round(parsed.receiptTotal * 100) / 100)
+          : 0;
+
+      const barcodeDigits =
+        typeof parsed.barcode === 'string'
+          ? parsed.barcode.replace(/\D+/g, '')
+          : '';
+
+      const operatorInfo =
+        typeof parsed.operatorInfo === 'string' ? parsed.operatorInfo.trim() : '';
+
+      return res.json({
+        receiptTotal,
+        barcode: barcodeDigits,
+        operatorInfo,
+        lines: sanitizedLines,
+      });
+    } catch (error: unknown) {
+      const errObj = error as { status?: number; message?: string };
+      const status = typeof errObj?.status === 'number' ? errObj.status : 500;
+      const rawMessage = errObj?.message || 'Errore durante la lettura OCR dello scontrino.';
+
+      if (status === 403 || rawMessage.includes('PERMISSION_DENIED') || rawMessage.includes('API_KEY_INVALID')) {
+        return res.status(403).json({
+          error: 'Chiave API Gemini non valida o mancante. Controlla Settings > Secrets.',
+        });
+      }
+
+      if (status === 429 || rawMessage.includes('RESOURCE_EXHAUSTED')) {
+        return res.status(429).json({
+          error: 'Quota API temporaneamente esaurita. Riprova tra qualche istante.',
+        });
+      }
+
+      return res.status(status >= 400 && status < 600 ? status : 500).json({
         error: rawMessage,
       });
     }

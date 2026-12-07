@@ -250,9 +250,13 @@ export function CameraModal({
 
     const hints = new Map<DecodeHintType, unknown>();
     hints.set(DecodeHintType.POSSIBLE_FORMATS, [
+      BarcodeFormat.EAN_13,
+      BarcodeFormat.EAN_8,
+      BarcodeFormat.UPC_A,
+      BarcodeFormat.UPC_E,
       BarcodeFormat.CODE_128,
       BarcodeFormat.CODE_39,
-      BarcodeFormat.EAN_13,
+      BarcodeFormat.ITF,
       BarcodeFormat.QR_CODE,
     ]);
     hints.set(DecodeHintType.TRY_HARDER, true);
@@ -267,13 +271,24 @@ export function CameraModal({
     if (typeof winWithBarcode.BarcodeDetector === 'function') {
       try {
         nativeDetector = new winWithBarcode.BarcodeDetector({
-          formats: ['code_128', 'code_39', 'ean_13', 'qr_code'],
+          formats: [
+            'ean_13',
+            'ean_8',
+            'upc_a',
+            'upc_e',
+            'code_128',
+            'code_39',
+            'itf',
+            'qr_code',
+          ],
         });
       } catch {
         nativeDetector = null;
       }
     }
 
+    const rotatedCanvas = document.createElement('canvas');
+    let tickCount = 0;
     let busy = false;
     const tick = async () => {
       if (busy || hasScannedRef.current) return;
@@ -286,11 +301,23 @@ export function CameraModal({
 
       busy = true;
       try {
-        canvas.width = vw;
-        canvas.height = vh;
-        const ctx = canvas.getContext('2d');
+        const maxDim = 960;
+        let tw = vw;
+        let th = vh;
+        if (tw > maxDim || th > maxDim) {
+          if (tw >= th) {
+            th = Math.max(1, Math.round((th * maxDim) / tw));
+            tw = maxDim;
+          } else {
+            tw = Math.max(1, Math.round((tw * maxDim) / th));
+            th = maxDim;
+          }
+        }
+        canvas.width = tw;
+        canvas.height = th;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
         if (!ctx) return;
-        ctx.drawImage(video, 0, 0, vw, vh);
+        ctx.drawImage(video, 0, 0, tw, th);
 
         let decoded: string | null = null;
 
@@ -316,6 +343,28 @@ export function CameraModal({
           }
         }
 
+        if (!decoded && tickCount % 2 === 1) {
+          try {
+            rotatedCanvas.width = th;
+            rotatedCanvas.height = tw;
+            const rctx = rotatedCanvas.getContext('2d', { willReadFrequently: true });
+            if (rctx) {
+              rctx.save();
+              rctx.translate(th / 2, tw / 2);
+              rctx.rotate(Math.PI / 2);
+              rctx.drawImage(canvas, -tw / 2, -th / 2);
+              rctx.restore();
+              const luminanceSource = new HTMLCanvasElementLuminanceSource(rotatedCanvas);
+              const binaryBitmap = new BinaryBitmap(new HybridBinarizer(luminanceSource));
+              const result = zxingReader.decode(binaryBitmap);
+              const txt = result?.getText()?.trim();
+              if (txt) decoded = txt;
+            }
+          } catch {
+            // Ignore rotated miss
+          }
+        }
+
         if (decoded && !hasScannedRef.current) {
           hasScannedRef.current = true;
           stopCamera();
@@ -323,13 +372,14 @@ export function CameraModal({
           onClose();
         }
       } finally {
+        tickCount += 1;
         busy = false;
       }
     };
 
     scanTimerRef.current = window.setInterval(() => {
       void tick();
-    }, 220);
+    }, 160);
 
     return () => {
       if (scanTimerRef.current !== null) {
