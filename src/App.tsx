@@ -116,8 +116,27 @@ function readStoredPendingComanda(): PendingComandaTransfer | null {
   return null;
 }
 
+function detectQrOrderMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  const qrParam = (
+    params.get('qr') ??
+    params.get('source') ??
+    params.get('mode') ??
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  if (qrParam === '1' || qrParam === 'true' || qrParam === 'qr') {
+    return true;
+  }
+  const cleanHash = window.location.hash.replace(/^#/, '').toLowerCase();
+  return cleanHash === 'qr' || cleanHash === 'listino-qr';
+}
+
 function detectInitialAppMode(): UnifiedAppMode {
   if (typeof window === 'undefined') return 'cassa';
+  if (detectQrOrderMode()) return 'listino';
   const params = new URLSearchParams(window.location.search);
   const appParam = (params.get('app') ?? params.get('view') ?? '')
     .trim()
@@ -144,6 +163,7 @@ function detectInitialAppMode(): UnifiedAppMode {
 
 export default function App() {
   const [activeApp, setActiveApp] = useState<UnifiedAppMode>(detectInitialAppMode);
+  const [isQrOrderMode, setIsQrOrderMode] = useState<boolean>(detectQrOrderMode);
   const [cassaInitialTab, setCassaInitialTab] = useState<PuntoCassaTab>('cassa');
   const [pendingComandaForCassa, setPendingComandaForCassa] =
     useState<PendingComandaTransfer | null>(readStoredPendingComanda);
@@ -157,6 +177,7 @@ export default function App() {
   useEffect(() => {
     const syncFromUrl = () => {
       setActiveApp(detectInitialAppMode());
+      setIsQrOrderMode(detectQrOrderMode());
     };
     window.addEventListener('popstate', syncFromUrl);
     window.addEventListener('hashchange', syncFromUrl);
@@ -214,8 +235,12 @@ export default function App() {
     if (nextApp === 'cassa') {
       setCassaInitialTab(targetTab || 'cassa');
     }
+    setIsQrOrderMode(false);
     try {
       const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.delete('qr');
+      nextUrl.searchParams.delete('source');
+      nextUrl.searchParams.delete('mode');
       if (nextApp === 'listino') {
         nextUrl.searchParams.set('app', 'listino');
         nextUrl.searchParams.delete('view');
@@ -385,42 +410,44 @@ export default function App() {
             </span>
           </div>
 
-          <div
-            role="tablist"
-            aria-label="Seleziona area operativa"
-            className="flex items-center gap-1.5 shrink-0"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeApp === 'listino'}
-              onClick={() => switchApp('listino')}
-              className={`h-8 px-3 sm:px-4 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeApp === 'listino'
-                  ? 'bg-red-700 text-white shadow-xs'
-                  : 'text-zinc-300 hover:text-white hover:bg-zinc-800'
-              }`}
+          {!isQrOrderMode && (
+            <div
+              role="tablist"
+              aria-label="Seleziona area operativa"
+              className="flex items-center gap-1.5 shrink-0"
             >
-              <UtensilsCrossed className="w-3.5 h-3.5 shrink-0" />
-              <span>Listino Pizzeria</span>
-            </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeApp === 'listino'}
+                onClick={() => switchApp('listino')}
+                className={`h-8 px-3 sm:px-4 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeApp === 'listino'
+                    ? 'bg-red-700 text-white shadow-xs'
+                    : 'text-zinc-300 hover:text-white hover:bg-zinc-800'
+                }`}
+              >
+                <UtensilsCrossed className="w-3.5 h-3.5 shrink-0" />
+                <span>Listino Pizzeria</span>
+              </button>
 
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeApp === 'cassa'}
-              onPointerDown={() => playSoftCassaBeep()}
-              onClick={() => switchApp('cassa', 'cassa')}
-              className={`h-8 px-3 sm:px-4 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeApp === 'cassa'
-                  ? 'bg-orange-600 text-white shadow-xs'
-                  : 'text-zinc-300 hover:text-white hover:bg-zinc-800'
-              }`}
-            >
-              <Calculator className="w-3.5 h-3.5 shrink-0" />
-              <span>Punto Cassa</span>
-            </button>
-          </div>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeApp === 'cassa'}
+                onPointerDown={() => playSoftCassaBeep()}
+                onClick={() => switchApp('cassa', 'cassa')}
+                className={`h-8 px-3 sm:px-4 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  activeApp === 'cassa'
+                    ? 'bg-orange-600 text-white shadow-xs'
+                    : 'text-zinc-300 hover:text-white hover:bg-zinc-800'
+                }`}
+              >
+                <Calculator className="w-3.5 h-3.5 shrink-0" />
+                <span>Punto Cassa</span>
+              </button>
+            </div>
+          )}
         </div>
       </nav>
 
@@ -434,8 +461,13 @@ export default function App() {
         />
       ) : (
         <ListinoPizzeriaApp
-          onSwitchToCassa={() => switchApp('cassa', 'cassa')}
-          onComandaClosedToCassa={handleComandaClosedToCassa}
+          isQrOrderMode={isQrOrderMode}
+          onSwitchToCassa={
+            isQrOrderMode ? undefined : () => switchApp('cassa', 'cassa')
+          }
+          onComandaClosedToCassa={
+            isQrOrderMode ? undefined : handleComandaClosedToCassa
+          }
         />
       )}
 

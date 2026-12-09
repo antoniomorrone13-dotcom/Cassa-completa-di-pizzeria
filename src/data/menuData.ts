@@ -20,6 +20,7 @@ export const LEGACY_ORDERS_STORAGE_KEY = 'panificio_morrone_orders_v1';
 export const LATEST_RECEIPT_ID_STORAGE_KEY = 'panificio_morrone_latest_receipt_id_v1';
 export const QR_URL_STORAGE_KEY = 'panificio_morrone_qr_url_v1';
 export const MANAGER_PIN = '1234';
+export const QR_ORDER_PASSWORD = '0211';
 
 export const APP_TITLE = 'Cassa + Pizzeria Morrone';
 export const BRAND_NAME = 'Panificio Morrone Cosimo';

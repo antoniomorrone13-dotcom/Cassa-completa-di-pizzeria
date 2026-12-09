@@ -48,6 +48,17 @@ import {
 } from '../utils/orderDraftStorage';
 import { OrderBarcode } from './OrderBarcode';
 
+export interface CheckoutCustomerDetails {
+  deliveryMode: DeliveryMode;
+  tableNumber?: number;
+  name: string;
+  phone: string;
+  pickupDate: string;
+  pickupDateIso: string;
+  pickupTime: string;
+  sameDayCallRequired: boolean;
+}
+
 interface CartPanelProps {
   items: CartItem[];
   orders: OrderReceipt[];
@@ -56,19 +67,15 @@ interface CartPanelProps {
   onUpdateQuantity: (cartItemId: string, delta: number) => void;
   onRemoveItem: (cartItemId: string) => void;
   onClearCart: () => void;
-  onSubmitOrder: (customerDetails: {
-    deliveryMode: DeliveryMode;
-    tableNumber?: number;
-    name: string;
-    phone: string;
-    pickupDate: string;
-    pickupDateIso: string;
-    pickupTime: string;
-    sameDayCallRequired: boolean;
-  }) => OrderReceipt;
+  onSubmitOrder: (customerDetails: CheckoutCustomerDetails) => OrderReceipt;
   latestReceipt: OrderReceipt | null;
   onResetReceipt: () => void;
   autoGoToCassa?: boolean;
+  isQrOrderMode?: boolean;
+  onRequestQrPasswordConfirm?: (
+    customerDetails: CheckoutCustomerDetails,
+    onConfirmedReset: () => void
+  ) => void;
   onAfterPrintComanda?: (receipt: OrderReceipt) => void;
   onRequestSendToCassa?: (receipt: OrderReceipt) => void;
   pauseBackgroundTimers?: boolean;
@@ -111,6 +118,8 @@ export function CartPanel({
   latestReceipt,
   onResetReceipt,
   autoGoToCassa = false,
+  isQrOrderMode = false,
+  onRequestQrPasswordConfirm,
   onAfterPrintComanda,
   onRequestSendToCassa,
   pauseBackgroundTimers = false,
@@ -320,6 +329,25 @@ export function CartPanel({
   const requiredPizzeIntervals =
     pizzeCount > 0 ? Math.ceil(pizzeCount / PIZZE_SLOT_CAPACITY) : 0;
 
+  const resetFormAfterSubmit = () => {
+    setIsSubito(false);
+    setServiceMode(null);
+    setTableNumberInput('');
+    setCustomerName('');
+    setCustomerPhone('');
+    setPickupDate('');
+    setPickupTime('');
+  };
+
+  const submitOrConfirmQrOrder = (details: CheckoutCustomerDetails) => {
+    if (isQrOrderMode && onRequestQrPasswordConfirm) {
+      onRequestQrPasswordConfirm(details, resetFormAfterSubmit);
+      return;
+    }
+    onSubmitOrder(details);
+    resetFormAfterSubmit();
+  };
+
   const handleCheckout = (e: React.FormEvent) => {
     e.preventDefault();
     if (items.length === 0) return;
@@ -331,7 +359,7 @@ export function CartPanel({
     if (isSubito) {
       setFormError('');
       const formattedToday = formatPickupDateLabel(currentTodayIso, now);
-      onSubmitOrder({
+      submitOrConfirmQrOrder({
         deliveryMode: 'asporto',
         tableNumber: undefined,
         name: customerName.trim() || 'Cliente',
@@ -341,13 +369,6 @@ export function CartPanel({
         pickupTime: 'SUBITO',
         sameDayCallRequired: false,
       });
-      setIsSubito(false);
-      setServiceMode(null);
-      setTableNumberInput('');
-      setCustomerName('');
-      setCustomerPhone('');
-      setPickupDate('');
-      setPickupTime('');
       return;
     }
 
@@ -445,7 +466,7 @@ export function CartPanel({
 
     setFormError('');
     const formattedDate = formatPickupDateLabel(effectivePickupDate, now);
-    onSubmitOrder({
+    submitOrConfirmQrOrder({
       deliveryMode: resolvedServiceMode,
       tableNumber: validatedTableNumber,
       name: customerName.trim() || 'Cliente',
@@ -455,13 +476,6 @@ export function CartPanel({
       pickupTime: pickupTime.trim(),
       sameDayCallRequired: false,
     });
-    setIsSubito(false);
-    setServiceMode(null);
-    setTableNumberInput('');
-    setCustomerName('');
-    setCustomerPhone('');
-    setPickupDate('');
-    setPickupTime('');
   };
 
   const handlePrintReceipt = () => {
@@ -536,7 +550,11 @@ export function CartPanel({
                 Comanda #{latestReceipt.orderNumber} · {latestReceipt.timestamp}
               </p>
               <h3 className="font-display text-lg font-semibold text-zinc-900 mt-0.5">
-                {isCompleted ? 'Comanda completata' : 'Comanda inviata in cucina'}
+                {isCompleted
+                  ? 'Comanda completata'
+                  : latestReceipt.orderSource === 'qr'
+                    ? 'Comanda inviata al Registro Comande'
+                    : 'Comanda inviata in cucina'}
               </h3>
             </div>
           </div>
@@ -551,6 +569,12 @@ export function CartPanel({
             </button>
           )}
         </div>
+
+        {latestReceipt.orderSource === 'qr' && (
+          <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-950 font-medium">
+            Ordine tramite QR Code salvato nel <strong>Registro Comande</strong> (non inserito nello scontrino di cassa).
+          </div>
+        )}
 
         <div
           className={`rounded-lg border px-3 py-2 text-xs flex items-center justify-between gap-2 ${
@@ -1362,9 +1386,11 @@ export function CartPanel({
               type="submit"
               className="w-full py-3 px-4 rounded-lg bg-red-700 hover:bg-red-800 text-white text-sm font-semibold transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700"
             >
-              {autoGoToCassa
-                ? `Chiudi, Stampa e Vai in Cassa · ${formatEuro(total)}`
-                : `Invia Comanda · ${formatEuro(total)}`}
+              {isQrOrderMode
+                ? `Conferma Comanda QR · ${formatEuro(total)}`
+                : autoGoToCassa
+                  ? `Chiudi, Stampa e Vai in Cassa · ${formatEuro(total)}`
+                  : `Invia Comanda · ${formatEuro(total)}`}
             </button>
           </div>
         </form>

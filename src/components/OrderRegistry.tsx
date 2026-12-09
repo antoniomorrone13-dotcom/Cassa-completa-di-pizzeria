@@ -563,6 +563,12 @@ export function OrderRegistry({
 
                     <p className="text-xs text-zinc-600 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                       <span>Inviata il {order.dateLabel} alle {order.timestamp}</span>
+                      {order.orderSource === 'qr' && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-semibold text-red-700">Ordine QR</span>
+                        </>
+                      )}
                       {order.customerName && (
                         <>
                           <span aria-hidden="true">·</span>

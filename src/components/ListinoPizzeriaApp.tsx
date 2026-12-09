@@ -4,6 +4,8 @@ import {
   AlertCircle,
   ArrowLeft,
   ClipboardList,
+  Eye,
+  EyeOff,
   Flame,
   Info,
   Lock,
@@ -52,6 +54,7 @@ import {
   PANZEROTTO_EXTRAS,
   PANZEROTTO_EXTRAS_STORAGE_KEY,
   PREVIOUS_MENU_STORAGE_KEY,
+  QR_ORDER_PASSWORD,
   applyAutoCompletionToOrders,
   formatEuro,
   formatMenuItemPrice,
@@ -67,7 +70,7 @@ import {
 import { AllergenInlineList, AllergenLegendBar } from './AllergenBadge';
 import { MenuArtwork } from './MenuArtwork';
 import { PizzaModal } from './PizzaModal';
-import { CartPanel } from './CartPanel';
+import { CartPanel, type CheckoutCustomerDetails } from './CartPanel';
 import { ManagerPanel } from './ManagerPanel';
 import { OrderBarcode } from './OrderBarcode';
 import {
@@ -291,6 +294,7 @@ function detectStandalonePizzeriaApp(): boolean {
 }
 
 export interface ListinoPizzeriaAppProps {
+  isQrOrderMode?: boolean;
   onSwitchToCassa?: () => void;
   onComandaClosedToCassa?: (
     order: OrderReceipt,
@@ -299,6 +303,7 @@ export interface ListinoPizzeriaAppProps {
 }
 
 export function ListinoPizzeriaApp({
+  isQrOrderMode = false,
   onSwitchToCassa,
   onComandaClosedToCassa,
 }: ListinoPizzeriaAppProps = {}) {
@@ -357,11 +362,19 @@ export function ListinoPizzeriaApp({
 
   const [pendingOperatorModalOrder, setPendingOperatorModalOrder] =
     useState<OrderReceipt | null>(null);
+  const [pendingQrSubmission, setPendingQrSubmission] = useState<{
+    details: CheckoutCustomerDetails;
+    onConfirmedReset: () => void;
+  } | null>(null);
+  const [qrPasswordInput, setQrPasswordInput] = useState('');
+  const [qrPasswordError, setQrPasswordError] = useState('');
+  const [showQrPassword, setShowQrPassword] = useState(false);
 
   const isEditingSelection =
     activeModalItem !== null ||
     orderEditorState.isOpen ||
     pendingOperatorModalOrder !== null ||
+    pendingQrSubmission !== null ||
     cartItems.length > 0 ||
     isManagerOpen;
   const isEditingSelectionRef = useRef<boolean>(isEditingSelection);
@@ -961,16 +974,10 @@ export function ListinoPizzeriaApp({
     setKitchenNotes('');
   };
 
-  const handleSubmitOrder = (customerDetails: {
-    deliveryMode: DeliveryMode;
-    tableNumber?: number;
-    name: string;
-    phone: string;
-    pickupDate: string;
-    pickupDateIso: string;
-    pickupTime: string;
-    sameDayCallRequired: boolean;
-  }): OrderReceipt => {
+  const finalizeSubmittedOrder = (
+    customerDetails: CheckoutCustomerDetails,
+    source: 'qr' | 'listino' = 'listino'
+  ): OrderReceipt => {
     const subtotal = cartItems.reduce(
       (sum, item) => sum + item.unitPrice * item.quantity,
       0
@@ -991,6 +998,7 @@ export function ListinoPizzeriaApp({
         minute: '2-digit',
       }),
       status: 'nuova',
+      orderSource: source,
       items: cartItems,
       deliveryMode: customerDetails.deliveryMode,
       tableNumber: customerDetails.tableNumber,
@@ -1018,7 +1026,7 @@ export function ListinoPizzeriaApp({
     void upsertOrderInSupabase(receipt).then((err) => {
       setOrdersSyncError(err);
     });
-    if (onComandaClosedToCassa && !isStandalonePizzeriaApp) {
+    if (source !== 'qr' && onComandaClosedToCassa && !isStandalonePizzeriaApp) {
       flushSync(() => {
         setPrintTargetReceipt(receipt);
       });
@@ -1030,6 +1038,29 @@ export function ListinoPizzeriaApp({
       setPendingOperatorModalOrder(receipt);
     }
     return receipt;
+  };
+
+  const handleSubmitOrder = (customerDetails: CheckoutCustomerDetails): OrderReceipt => {
+    return finalizeSubmittedOrder(
+      customerDetails,
+      isQrOrderMode ? 'qr' : 'listino'
+    );
+  };
+
+  const handleConfirmQrPasswordSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingQrSubmission) return;
+    if (qrPasswordInput.trim() !== QR_ORDER_PASSWORD) {
+      setQrPasswordError('Password non corretta. Inserisci la password corretta per confermare la comanda.');
+      return;
+    }
+    const { details, onConfirmedReset } = pendingQrSubmission;
+    finalizeSubmittedOrder(details, 'qr');
+    onConfirmedReset();
+    setPendingQrSubmission(null);
+    setQrPasswordInput('');
+    setQrPasswordError('');
+    setShowQrPassword(false);
   };
 
   const handleUpdateStationStatus = (
@@ -1510,7 +1541,12 @@ export function ListinoPizzeriaApp({
 
           {/* Zone 3: Primary Action & Back to POS */}
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-            {onSwitchToCassa ? (
+            {isQrOrderMode ? (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 bg-zinc-100 text-xs font-semibold text-zinc-800 whitespace-nowrap shrink-0">
+                <QrCode className="w-3.5 h-3.5 text-red-700 shrink-0" />
+                <span>Ordine da QR Code</span>
+              </span>
+            ) : onSwitchToCassa ? (
               <button
                 type="button"
                 onClick={onSwitchToCassa}
@@ -2105,14 +2141,23 @@ export function ListinoPizzeriaApp({
                   onSubmitOrder={handleSubmitOrder}
                   latestReceipt={latestReceipt}
                   onResetReceipt={() => setLatestReceiptId(null)}
-                  autoGoToCassa={Boolean(onComandaClosedToCassa && !isStandalonePizzeriaApp)}
+                  autoGoToCassa={Boolean(
+                    !isQrOrderMode && onComandaClosedToCassa && !isStandalonePizzeriaApp
+                  )}
+                  isQrOrderMode={isQrOrderMode}
+                  onRequestQrPasswordConfirm={(details, onConfirmedReset) => {
+                    setQrPasswordInput('');
+                    setQrPasswordError('');
+                    setShowQrPassword(false);
+                    setPendingQrSubmission({ details, onConfirmedReset });
+                  }}
                   onAfterPrintComanda={(receipt) => {
-                    if (onComandaClosedToCassa && !isStandalonePizzeriaApp) {
+                    if (!isQrOrderMode && onComandaClosedToCassa && !isStandalonePizzeriaApp) {
                       setPendingOperatorModalOrder(receipt);
                     }
                   }}
                   onRequestSendToCassa={(receipt) => {
-                    if (onComandaClosedToCassa && !isStandalonePizzeriaApp) {
+                    if (!isQrOrderMode && onComandaClosedToCassa && !isStandalonePizzeriaApp) {
                       setPendingOperatorModalOrder(receipt);
                     }
                   }}
@@ -2252,15 +2297,25 @@ export function ListinoPizzeriaApp({
                 setLatestReceiptId(null);
                 setIsMobileCartOpen(false);
               }}
-              autoGoToCassa={Boolean(onComandaClosedToCassa && !isStandalonePizzeriaApp)}
+              autoGoToCassa={Boolean(
+                !isQrOrderMode && onComandaClosedToCassa && !isStandalonePizzeriaApp
+              )}
+              isQrOrderMode={isQrOrderMode}
+              onRequestQrPasswordConfirm={(details, onConfirmedReset) => {
+                setIsMobileCartOpen(false);
+                setQrPasswordInput('');
+                setQrPasswordError('');
+                setShowQrPassword(false);
+                setPendingQrSubmission({ details, onConfirmedReset });
+              }}
               onAfterPrintComanda={(receipt) => {
-                if (onComandaClosedToCassa && !isStandalonePizzeriaApp) {
+                if (!isQrOrderMode && onComandaClosedToCassa && !isStandalonePizzeriaApp) {
                   setIsMobileCartOpen(false);
                   setPendingOperatorModalOrder(receipt);
                 }
               }}
               onRequestSendToCassa={(receipt) => {
-                if (onComandaClosedToCassa && !isStandalonePizzeriaApp) {
+                if (!isQrOrderMode && onComandaClosedToCassa && !isStandalonePizzeriaApp) {
                   setIsMobileCartOpen(false);
                   setPendingOperatorModalOrder(receipt);
                 }
@@ -2452,6 +2507,130 @@ export function ListinoPizzeriaApp({
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Password Modal for QR Code Comande (saves directly to Registro Comande, NOT to Cassa scontrino) */}
+      {pendingQrSubmission && (
+        <div
+          className="fixed inset-0 z-[75] bg-zinc-950/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="qr-password-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setPendingQrSubmission(null);
+              setQrPasswordInput('');
+              setQrPasswordError('');
+              setShowQrPassword(false);
+            }
+          }}
+        >
+          <div className="bg-white border border-zinc-200 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="px-5 py-4 border-b border-zinc-200 bg-zinc-50 flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-lg bg-red-100 text-red-700 flex items-center justify-center shrink-0 mt-0.5">
+                  <Lock className="w-5 h-5" />
+                </div>
+                <div>
+                  <p className="text-[11px] font-mono font-semibold text-zinc-500">
+                    Comanda tramite QR Code
+                  </p>
+                  <h3
+                    id="qr-password-title"
+                    className="font-display text-lg font-bold text-zinc-900 leading-snug"
+                  >
+                    Inserisci password comanda
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingQrSubmission(null);
+                  setQrPasswordInput('');
+                  setQrPasswordError('');
+                  setShowQrPassword(false);
+                }}
+                aria-label="Annulla conferma comanda QR"
+                className="p-1.5 rounded-lg text-zinc-500 hover:bg-zinc-200/70"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmQrPasswordSubmit} className="p-5 space-y-4">
+              <p className="text-xs text-zinc-600 leading-relaxed">
+                Inserisci la password per confermare la comanda: verrà salvata direttamente nel <strong>Registro Comande</strong> senza essere inserita nello scontrino di cassa.
+              </p>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="qr-order-password"
+                  className="block text-xs font-semibold text-zinc-800"
+                >
+                  Password di conferma
+                </label>
+                <div className="relative">
+                  <input
+                    id="qr-order-password"
+                    type={showQrPassword ? 'text' : 'password'}
+                    inputMode="numeric"
+                    maxLength={8}
+                    value={qrPasswordInput}
+                    onChange={(e) => {
+                      setQrPasswordInput(e.target.value);
+                      setQrPasswordError('');
+                    }}
+                    placeholder="••••"
+                    autoFocus
+                    className="w-full rounded-lg border border-zinc-300 bg-white px-4 py-3 pr-11 text-center font-mono text-xl tracking-[0.4em] text-zinc-900 focus:border-red-700 focus:outline-none focus:ring-1 focus:ring-red-700"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowQrPassword((v) => !v)}
+                    aria-label={
+                      showQrPassword ? 'Nascondi password' : 'Mostra password'
+                    }
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-md text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100"
+                  >
+                    {showQrPassword ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {qrPasswordError && (
+                <p className="text-xs text-red-700 font-medium" role="alert">
+                  {qrPasswordError}
+                </p>
+              )}
+
+              <div className="flex items-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingQrSubmission(null);
+                    setQrPasswordInput('');
+                    setQrPasswordError('');
+                    setShowQrPassword(false);
+                  }}
+                  className="flex-1 py-2.5 px-4 rounded-lg border border-zinc-300 text-sm font-medium text-zinc-700 hover:bg-zinc-50 transition-colors"
+                >
+                  Annulla
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-2.5 px-4 rounded-lg bg-red-700 hover:bg-red-800 text-white text-sm font-semibold transition-colors"
+                >
+                  Conferma Comanda
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

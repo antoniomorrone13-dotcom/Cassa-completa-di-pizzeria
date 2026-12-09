@@ -44,27 +44,39 @@ function isPreviewOrInternalUrl(url: string): boolean {
   return isLocalhostUrl(url) || isDevPreviewUrl(url) || isSharedPreviewProxyUrl(url);
 }
 
+function ensureQrClientUrl(raw: string): string {
+  if (!raw) return raw;
+  try {
+    const parsed = new URL(raw);
+    parsed.searchParams.set('app', 'listino');
+    parsed.searchParams.set('qr', '1');
+    return parsed.toString();
+  } catch {
+    return raw;
+  }
+}
+
 function toPublicClientUrl(raw: string): string {
   const trimmed = raw.trim();
-  if (!trimmed) return PUBLIC_SHARED_URL;
+  if (!trimmed) return ensureQrClientUrl(PUBLIC_SHARED_URL);
 
   const withProtocol = /^https?:\/\//i.test(trimmed)
     ? trimmed
     : `https://${trimmed}`;
 
   if (isLocalhostUrl(withProtocol)) {
-    return PUBLIC_SHARED_URL;
+    return ensureQrClientUrl(PUBLIC_SHARED_URL);
   }
 
   if (isDevPreviewUrl(withProtocol)) {
-    return withProtocol.replace(/:\/\/ais-dev-/i, '://ais-pre-');
+    return ensureQrClientUrl(withProtocol.replace(/:\/\/ais-dev-/i, '://ais-pre-'));
   }
 
-  return withProtocol;
+  return ensureQrClientUrl(withProtocol);
 }
 
 function getCurrentPagePublicUrl(): string {
-  if (typeof window === 'undefined') return PUBLIC_SHARED_URL;
+  if (typeof window === 'undefined') return ensureQrClientUrl(PUBLIC_SHARED_URL);
   return toPublicClientUrl(window.location.origin);
 }
 
@@ -75,7 +87,7 @@ function loadInitialShareUrl(): string {
   // If the user opened the app from an actual deployed/public domain (not ais-dev/ais-pre/localhost),
   // always prefer that live public URL directly.
   if (!isPreviewOrInternalUrl(window.location.origin)) {
-    return window.location.origin;
+    return ensureQrClientUrl(window.location.origin);
   }
 
   try {
@@ -96,8 +108,8 @@ function loadInitialShareUrl(): string {
 function normalizeManualUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  return `https://${trimmed}`;
+  const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  return ensureQrClientUrl(withProto);
 }
 
 function escapeHtml(text: string): string {
@@ -408,7 +420,7 @@ export function QrShareModal({ isOpen, onClose }: QrShareModalProps) {
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 flex items-start gap-2 text-xs text-emerald-950">
               <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
               <span>
-                Indirizzo pubblico configurato: il QR Code e il link sono pronti per essere aperti dai clienti.
+                Indirizzo QR pronto: gli ordini effettuati da questo QR Code richiedono la password <strong className="font-mono">0211</strong>, non vengono aggiunti allo scontrino di cassa e finiscono direttamente nel <strong>Registro Comande</strong>.
               </span>
             </div>
           ) : null}

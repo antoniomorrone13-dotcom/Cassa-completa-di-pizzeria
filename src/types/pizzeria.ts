@@ -88,6 +88,7 @@ export interface OrderReceipt {
   dateLabel: string;
   timestamp: string;
   status: OrderStatus;
+  orderSource?: 'qr' | 'listino' | 'cassa';
   stationStatuses?: Partial<Record<OrderStation, OrderStatus>>;
   removedStations?: OrderStation[];
   stationContext?: {
