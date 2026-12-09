@@ -4,6 +4,7 @@ import {
   AlertCircle,
   ArrowLeft,
   ClipboardList,
+  Download,
   Eye,
   EyeOff,
   Flame,
@@ -99,6 +100,12 @@ import {
   saveStoredCartItems,
   saveStoredKitchenNotes,
 } from '../utils/orderDraftStorage';
+import {
+  buildComandaPayloadFromOrderReceipt,
+  printOrderReceiptViaRawBt,
+  renderComandaThermalPng,
+  verifyRawBtSwitch,
+} from '../services/hardwareBridge';
 
 type CategoryFilter = 'Tutti' | MenuCategory;
 
@@ -362,6 +369,12 @@ export function ListinoPizzeriaApp({
 
   const [pendingOperatorModalOrder, setPendingOperatorModalOrder] =
     useState<OrderReceipt | null>(null);
+  const [rawBtPrintStatus, setRawBtPrintStatus] = useState<{
+    ok: boolean;
+    text: string;
+    showFallbacks?: boolean;
+  } | null>(null);
+  const rawBtDispatchSeqRef = useRef(0);
   const [pendingQrSubmission, setPendingQrSubmission] = useState<{
     details: CheckoutCustomerDetails;
     onConfirmedReset: () => void;
@@ -1026,16 +1039,11 @@ export function ListinoPizzeriaApp({
     void upsertOrderInSupabase(receipt).then((err) => {
       setOrdersSyncError(err);
     });
-    if (source !== 'qr' && onComandaClosedToCassa && !isStandalonePizzeriaApp) {
-      flushSync(() => {
-        setPrintTargetReceipt(receipt);
-      });
-      try {
-        window.print();
-      } catch {
-        // Ignore blocked print inside sandboxed iframe
+    if (source !== 'qr') {
+      dispatchOrderViaRawBt(receipt);
+      if (onComandaClosedToCassa && !isStandalonePizzeriaApp) {
+        setPendingOperatorModalOrder(receipt);
       }
-      setPendingOperatorModalOrder(receipt);
     }
     return receipt;
   };
@@ -1098,15 +1106,8 @@ export function ListinoPizzeriaApp({
     void upsertOrderInSupabase(updated).then((err) => {
       setOrdersSyncError(err);
     });
+    dispatchOrderViaRawBt(updated);
     if (onComandaClosedToCassa && !isStandalonePizzeriaApp) {
-      flushSync(() => {
-        setPrintTargetReceipt(updated);
-      });
-      try {
-        window.print();
-      } catch {
-        // Ignore blocked print inside sandboxed iframe
-      }
       setPendingOperatorModalOrder(updated);
     }
   };
@@ -1260,6 +1261,64 @@ export function ListinoPizzeriaApp({
       postOrdersBroadcast({ type: 'delete_batch', orderIds: idsToDelete });
       void deleteOrdersInSupabase(idsToDelete).then((err) => {
         setOrdersSyncError(err);
+      });
+    }
+  };
+
+  const dispatchOrderViaRawBt = (order: OrderReceipt) => {
+    const seq = ++rawBtDispatchSeqRef.current;
+    const res = printOrderReceiptViaRawBt(order);
+    setRawBtPrintStatus({
+      ok: res.ok,
+      text: res.message,
+      showFallbacks: !res.ok,
+    });
+
+    if (res.ok && res.rawBtIntentLaunched) {
+      void verifyRawBtSwitch(700).then((switched) => {
+        if (rawBtDispatchSeqRef.current !== seq) return;
+        if (!switched) {
+          setRawBtPrintStatus({
+            ok: false,
+            text: `RawBT non si è aperto automaticamente (${res.targetLabel}). Verifica che l'app RawBT sia installata su Android oppure usa Stampa Sistema o PNG 80mm.`,
+            showFallbacks: true,
+          });
+        } else {
+          setRawBtPrintStatus({
+            ok: true,
+            text: `Comanda #${order.orderNumber} inviata a RawBT (${res.targetLabel}).`,
+            showFallbacks: false,
+          });
+        }
+      });
+    }
+    return res;
+  };
+
+  const handleDownloadOrderThermalPng = async (order: OrderReceipt) => {
+    try {
+      const payload = buildComandaPayloadFromOrderReceipt(order);
+      const { dataUrl, fileName } = await renderComandaThermalPng(payload);
+      const link = document.createElement('a');
+      link.href = dataUrl;
+      link.download = fileName;
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      window.setTimeout(() => link.remove(), 1200);
+      setRawBtPrintStatus({
+        ok: true,
+        text: `Immagine 80mm (${fileName}) scaricata: aprila con RawBT o l'app di stampa.`,
+        showFallbacks: false,
+      });
+    } catch (err) {
+      setRawBtPrintStatus({
+        ok: false,
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Impossibile generare immagine PNG 80mm.',
+        showFallbacks: true,
       });
     }
   };
@@ -1939,14 +1998,7 @@ export function ListinoPizzeriaApp({
               onSendOrderToCassa={
                 onComandaClosedToCassa && !isStandalonePizzeriaApp
                   ? (order) => {
-                      flushSync(() => {
-                        setPrintTargetReceipt(order);
-                      });
-                      try {
-                        window.print();
-                      } catch {
-                        // Ignore blocked print inside sandboxed iframe
-                      }
+                      dispatchOrderViaRawBt(order);
                       setPendingOperatorModalOrder(order);
                     }
                   : undefined
@@ -2156,6 +2208,9 @@ export function ListinoPizzeriaApp({
                       setPendingOperatorModalOrder(receipt);
                     }
                   }}
+                  onPrintComandaRawBt={
+                    !isQrOrderMode ? dispatchOrderViaRawBt : undefined
+                  }
                   onRequestSendToCassa={(receipt) => {
                     if (!isQrOrderMode && onComandaClosedToCassa && !isStandalonePizzeriaApp) {
                       setPendingOperatorModalOrder(receipt);
@@ -2314,6 +2369,9 @@ export function ListinoPizzeriaApp({
                   setPendingOperatorModalOrder(receipt);
                 }
               }}
+              onPrintComandaRawBt={
+                !isQrOrderMode ? dispatchOrderViaRawBt : undefined
+              }
               onRequestSendToCassa={(receipt) => {
                 if (!isQrOrderMode && onComandaClosedToCassa && !isStandalonePizzeriaApp) {
                   setIsMobileCartOpen(false);
@@ -2486,25 +2544,66 @@ export function ListinoPizzeriaApp({
                 </button>
               </div>
 
-              <div className="pt-2 border-t border-zinc-200 flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    handlePrintHistoricalOrder(pendingOperatorModalOrder)
-                  }
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-50 text-xs font-semibold text-zinc-800 transition-colors"
+              {rawBtPrintStatus && (
+                <div
+                  className={`rounded-lg border px-3 py-2 text-xs leading-relaxed ${
+                    rawBtPrintStatus.ok
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                      : 'border-amber-300 bg-amber-50 text-amber-950'
+                  }`}
                 >
-                  <Printer className="w-3.5 h-3.5 shrink-0" />
-                  <span>Ristampa comanda</span>
-                </button>
+                  {rawBtPrintStatus.text}
+                </div>
+              )}
 
-                <button
-                  type="button"
-                  onClick={() => setPendingOperatorModalOrder(null)}
-                  className="px-3 py-2 rounded-lg text-xs font-medium text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 transition-colors"
-                >
-                  Resta nel Listino
-                </button>
+              <div className="pt-2 border-t border-zinc-200 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      dispatchOrderViaRawBt(pendingOperatorModalOrder)
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-50 text-xs font-semibold text-zinc-800 transition-colors"
+                  >
+                    <Printer className="w-3.5 h-3.5 shrink-0" />
+                    <span>Ristampa RawBT</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setPendingOperatorModalOrder(null)}
+                    className="px-3 py-2 rounded-lg text-xs font-medium text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 transition-colors"
+                  >
+                    Resta nel Listino
+                  </button>
+                </div>
+
+                {rawBtPrintStatus?.showFallbacks && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handlePrintHistoricalOrder(pendingOperatorModalOrder)
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 text-[11px] font-medium text-zinc-700 transition-colors"
+                    >
+                      <Printer className="w-3 h-3 shrink-0" />
+                      <span>Stampa Sistema</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleDownloadOrderThermalPng(
+                          pendingOperatorModalOrder
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 text-[11px] font-medium text-zinc-700 transition-colors"
+                    >
+                      <Download className="w-3 h-3 shrink-0" />
+                      <span>Scarica PNG 80mm</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           </div>

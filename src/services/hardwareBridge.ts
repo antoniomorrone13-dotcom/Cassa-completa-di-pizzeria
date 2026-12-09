@@ -4,6 +4,11 @@ import {
   getOrderBarcodeValue,
 } from '../components/OrderBarcode';
 import {
+  DEFAULT_HARDWARE_CONNECTIONS,
+  DEFAULT_STORE_SETTINGS,
+} from '../data/initialProducts';
+import type { OrderReceipt } from '../types/pizzeria';
+import {
   CartItem,
   ComandaPrinterConfig,
   PaymentMethod,
@@ -58,13 +63,29 @@ function resolveComandaMeta(payload: ComandaPrintPayload) {
   const pickupLabel =
     pickupParts.length > 0 ? pickupParts.join(' · ') : 'SUBITO (Banco)';
 
+  const itemsTotal = roundCurrency(
+    payload.items.reduce(
+      (sum, item) =>
+        sum + calculateLineTotal(item.unit, item.unitPrice, item.quantityOrGrams),
+      0
+    )
+  );
+  const resolvedTotalAmount =
+    payload.items.length > 0
+      ? itemsTotal
+      : roundCurrency(payload.totalAmount ?? 0);
+  const resolvedSubtotalAmount =
+    payload.items.length > 0
+      ? itemsTotal
+      : roundCurrency(payload.subtotalAmount ?? resolvedTotalAmount);
+
   const barcodeValue =
     (payload.barcodeValue || '').trim() ||
-    getOrderBarcodeValue(orderLabel, payload.totalAmount, payload.subtotalAmount);
+    getOrderBarcodeValue(orderLabel, resolvedTotalAmount, resolvedSubtotalAmount);
   const barcodeDisplay = getOrderBarcodeDisplayText(
     orderLabel,
-    payload.totalAmount,
-    payload.subtotalAmount
+    resolvedTotalAmount,
+    resolvedSubtotalAmount
   );
 
   return {
@@ -72,6 +93,8 @@ function resolveComandaMeta(payload: ComandaPrintPayload) {
     serviceLabel,
     pickupLabel,
     customerName: (payload.customerName || '').trim(),
+    resolvedTotalAmount,
+    resolvedSubtotalAmount,
     barcodeValue,
     barcodeDisplay,
   };
@@ -1132,10 +1155,20 @@ function buildEpsonComandaXml(
 
   for (const item of payload.items) {
     const qtyLabel = formatWeightOrQty(item.unit, item.quantityOrGrams);
+    const lineTotal = calculateLineTotal(
+      item.unit,
+      item.unitPrice,
+      item.quantityOrGrams
+    );
     lines.push(
       `<text em="true" dh="true">${escapeXml(qtyLabel)}  ${escapeXml(
         item.name
       )}&#10;</text>`
+    );
+    lines.push(
+      `<text em="false" dh="false">  ${escapeXml(qtyLabel)} x ${escapeXml(
+        formatCurrency(item.unitPrice)
+      )}/${escapeXml(item.unit)}  =  ${escapeXml(formatCurrency(lineTotal))}&#10;</text>`
     );
     lines.push(
       `<text em="false" dh="false">  [${escapeXml(item.category)}]&#10;</text>`
@@ -1150,6 +1183,12 @@ function buildEpsonComandaXml(
 
   lines.push(`<text>--------------------------------&#10;</text>`);
   lines.push(`<text>Totale righe: ${payload.items.length}&#10;</text>`);
+  lines.push(
+    `<text em="true" dh="true">TOTALE: ${escapeXml(
+      formatCurrency(meta.resolvedTotalAmount)
+    )}&#10;</text>`
+  );
+  lines.push(`<text em="false" dh="false"/>`);
   lines.push(`<text align="center"/>`);
   lines.push(
     `<barcode type="code128" hri="below" width="2" height="56">${escapeXml(
@@ -1298,10 +1337,18 @@ function buildEscPosComandaBytes(
   pushBytes(0x1b, 0x61, 0x00);
   for (const item of payload.items) {
     const qtyLabel = formatWeightOrQty(item.unit, item.quantityOrGrams);
+    const lineTotal = calculateLineTotal(
+      item.unit,
+      item.unitPrice,
+      item.quantityOrGrams
+    );
     // Double height + bold for kitchen/lab readability
     pushBytes(0x1b, 0x45, 0x01, 0x1d, 0x21, 0x01);
     pushText(`${qtyLabel}  ${item.name}\n`);
     pushBytes(0x1d, 0x21, 0x00, 0x1b, 0x45, 0x00);
+    pushText(
+      `  ${qtyLabel} x ${formatCurrency(item.unitPrice)}/${item.unit} = ${formatCurrency(lineTotal)}\n`
+    );
     pushText(`  [${item.category}]\n`);
     if (item.notes.length > 0) {
       pushBytes(0x1b, 0x45, 0x01);
@@ -1311,9 +1358,10 @@ function buildEscPosComandaBytes(
   }
 
   pushText(separator);
-  pushBytes(0x1b, 0x45, 0x01);
-  pushText(`Totale righe: ${payload.items.length}\n\n`);
-  pushBytes(0x1b, 0x45, 0x00);
+  pushText(`Totale righe: ${payload.items.length}\n`);
+  pushBytes(0x1b, 0x45, 0x01, 0x1d, 0x21, 0x01);
+  pushText(`TOTALE: ${formatCurrency(meta.resolvedTotalAmount)}\n\n`);
+  pushBytes(0x1d, 0x21, 0x00, 0x1b, 0x45, 0x00);
 
   // Centered Code128 Barcode (Subset B)
   const cleanBarcode = meta.barcodeValue.replace(/[^\x20-\x7e]/g, '');
@@ -1363,13 +1411,21 @@ function buildCustomP3lJsonBody(
     timestamp: new Date().toISOString(),
     storeName: payload.storeSettings.storeName,
     autoCut: config.autoCut,
+    totalAmount: meta.resolvedTotalAmount,
+    subtotalAmount: meta.resolvedSubtotalAmount,
     escPosBase64,
     items: payload.items.map((item) => ({
       name: item.name,
       category: item.category,
       unit: item.unit,
+      unitPrice: item.unitPrice,
       quantityOrGrams: item.quantityOrGrams,
       quantityLabel: formatWeightOrQty(item.unit, item.quantityOrGrams),
+      lineTotal: calculateLineTotal(
+        item.unit,
+        item.unitPrice,
+        item.quantityOrGrams
+      ),
       notes: item.notes,
     })),
   });
@@ -2087,6 +2143,173 @@ export function triggerRawBtComandaPrint(
   }
 }
 
+const POS_SETTINGS_STORAGE_KEY = 'fornobanco_settings_v1';
+
+export function loadStoredStoreSettings(): StoreSettings {
+  if (typeof window === 'undefined') return DEFAULT_STORE_SETTINGS;
+  try {
+    const raw = window.localStorage.getItem(POS_SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_STORE_SETTINGS;
+    const saved = JSON.parse(raw) as Partial<StoreSettings>;
+    return {
+      ...DEFAULT_STORE_SETTINGS,
+      ...saved,
+      connections: {
+        rt: {
+          ...DEFAULT_HARDWARE_CONNECTIONS.rt,
+          ...(saved.connections?.rt || {}),
+        },
+        comandaPrinter: {
+          ...DEFAULT_HARDWARE_CONNECTIONS.comandaPrinter!,
+          ...(saved.connections?.comandaPrinter || {}),
+        },
+        posBancomat: {
+          ...DEFAULT_HARDWARE_CONNECTIONS.posBancomat,
+          ...(saved.connections?.posBancomat || {}),
+        },
+        posCreditCard: {
+          ...DEFAULT_HARDWARE_CONNECTIONS.posCreditCard,
+          ...(saved.connections?.posCreditCard || {}),
+        },
+      },
+    };
+  } catch {
+    return DEFAULT_STORE_SETTINGS;
+  }
+}
+
+export function buildComandaPayloadFromOrderReceipt(
+  order: OrderReceipt,
+  storeSettings: StoreSettings = loadStoredStoreSettings()
+): ComandaPrintPayload {
+  const mappedItems: CartItem[] = order.items.map((orderItem, idx) => {
+    const baseName = String(orderItem.menuItem?.name || 'Articolo Comanda').trim();
+    const variantLabel =
+      typeof orderItem.variantLabel === 'string'
+        ? orderItem.variantLabel.trim()
+        : '';
+    const displayName =
+      variantLabel && !baseName.toLowerCase().includes(variantLabel.toLowerCase())
+        ? `${baseName} (${variantLabel})`
+        : baseName;
+
+    const notes: string[] = [];
+    if (orderItem.dough?.name && orderItem.dough.name.trim()) {
+      notes.push(orderItem.dough.name.trim());
+    }
+    if (Array.isArray(orderItem.extras) && orderItem.extras.length > 0) {
+      const extraNames = orderItem.extras
+        .map((ex) => (ex?.name ? ex.name.trim() : ''))
+        .filter(Boolean);
+      if (extraNames.length > 0) {
+        notes.push(`+ ${extraNames.join(', ')}`);
+      }
+    }
+    if (
+      Array.isArray(orderItem.removedIngredients) &&
+      orderItem.removedIngredients.length > 0
+    ) {
+      const removed = orderItem.removedIngredients
+        .map((s) => String(s).trim())
+        .filter(Boolean);
+      if (removed.length > 0) {
+        notes.push(`Senza: ${removed.join(', ')}`);
+      }
+    }
+    if (typeof orderItem.itemNote === 'string' && orderItem.itemNote.trim()) {
+      notes.push(orderItem.itemNote.trim());
+    }
+
+    return {
+      lineId: orderItem.cartItemId || `comanda-${order.id}-${idx}`,
+      productId: orderItem.menuItem?.id || `comanda-${order.id}-${idx}`,
+      name: displayName,
+      category:
+        (typeof orderItem.menuItem?.category === 'string' &&
+          orderItem.menuItem.category.trim()) ||
+        'Pizzeria',
+      unit: 'pz',
+      unitPrice: roundCurrency(
+        Number.isFinite(orderItem.unitPrice)
+          ? orderItem.unitPrice
+          : orderItem.menuItem?.price ?? 0
+      ),
+      vatRate: 10,
+      quantityOrGrams: Math.max(1, Math.round(Number(orderItem.quantity) || 1)),
+      notes,
+    };
+  });
+
+  if (order.kitchenNotes && order.kitchenNotes.trim() && mappedItems.length > 0) {
+    mappedItems[0].notes.push(`Nota comanda: ${order.kitchenNotes.trim()}`);
+  }
+
+  if (Number.isFinite(order.deliveryFee) && order.deliveryFee > 0) {
+    mappedItems.push({
+      lineId: `comanda-${order.id}-delivery`,
+      productId: `comanda-${order.id}-delivery`,
+      name: 'Consegna a domicilio',
+      category: 'Altro',
+      unit: 'pz',
+      unitPrice: roundCurrency(order.deliveryFee),
+      vatRate: 10,
+      quantityOrGrams: 1,
+      notes: [],
+    });
+  }
+
+  const parsedNum = Number.parseInt(
+    String(order.orderNumber || '').replace(/\D+/g, ''),
+    10
+  );
+  const progressiveNumber =
+    Number.isFinite(parsedNum) && parsedNum > 0 ? parsedNum : 1;
+
+  return {
+    items: mappedItems,
+    progressiveNumber,
+    storeSettings,
+    orderNumber: order.orderNumber,
+    deliveryMode: order.deliveryMode,
+    tableNumber: order.tableNumber,
+    pickupDate: order.pickupDate,
+    pickupTime: order.pickupTime,
+    customerName: order.customerName,
+    totalAmount: order.total,
+    subtotalAmount: order.subtotal,
+    barcodeValue: getOrderBarcodeValue(
+      order.orderNumber,
+      order.total,
+      order.subtotal
+    ),
+  };
+}
+
+export function printOrderReceiptViaRawBt(
+  order: OrderReceipt,
+  storeSettings: StoreSettings = loadStoredStoreSettings()
+): DispatchResult & { payload: ComandaPrintPayload; targetLabel: string } {
+  const baseConfig =
+    storeSettings.connections?.comandaPrinter ??
+    DEFAULT_HARDWARE_CONNECTIONS.comandaPrinter!;
+  const rawBtConfig: ComandaPrinterConfig = {
+    ...baseConfig,
+    enabled: true,
+    protocol: 'custom-p3l-rawbt',
+  };
+  const payload = buildComandaPayloadFromOrderReceipt(order, storeSettings);
+  const { base64 } = buildComandaEscPosPayload(rawBtConfig, payload);
+  const targetLabel = `${(rawBtConfig.ipAddress || '192.168.16.95').trim()}:${
+    rawBtConfig.port || 9100
+  }`;
+  const res = triggerRawBtComandaPrint(base64, targetLabel);
+  return {
+    ...res,
+    payload,
+    targetLabel,
+  };
+}
+
 async function sendViaRawBtWebSocket(
   escPosBytes: Uint8Array,
   timeoutMs: number = 900
@@ -2582,15 +2805,21 @@ export async function renderComandaThermalPng(
 
   for (const item of payload.items) {
     const qtyLabel = formatWeightOrQty(item.unit, item.quantityOrGrams);
+    const lineTotal = calculateLineTotal(
+      item.unit,
+      item.unitPrice,
+      item.quantityOrGrams
+    );
+    const amountLabel = formatCurrency(lineTotal);
     mCtx.font = itemFont;
-    const qtyWidth = mCtx.measureText(qtyLabel).width + 20;
-    const nameLines = wrapCanvasText(mCtx, item.name, contentWidth - qtyWidth);
+    const amountWidth = mCtx.measureText(amountLabel).width + 20;
+    const nameLines = wrapCanvasText(mCtx, item.name, contentWidth - amountWidth);
 
     nameLines.forEach((line, idx) => {
       ops.push({
         kind: 'text',
         text: line,
-        rightText: idx === 0 ? qtyLabel : undefined,
+        rightText: idx === 0 ? amountLabel : undefined,
         font: itemFont,
         align: 'left',
         y,
@@ -2601,7 +2830,8 @@ export async function renderComandaThermalPng(
 
     ops.push({
       kind: 'text',
-      text: item.category,
+      text: `${qtyLabel} × ${formatCurrency(item.unitPrice)}/${item.unit}`,
+      rightText: item.category,
       font: catFont,
       align: 'left',
       y,
@@ -2636,12 +2866,23 @@ export async function renderComandaThermalPng(
     kind: 'text',
     text: 'Totale righe preparazione',
     rightText: String(payload.items.length),
-    font: '700 22px monospace',
+    font: '600 20px monospace',
     align: 'left',
     y,
-    lineHeight: 30,
+    lineHeight: 28,
   });
-  y += 38;
+  y += 30;
+
+  ops.push({
+    kind: 'text',
+    text: 'TOTALE',
+    rightText: formatCurrency(meta.resolvedTotalAmount),
+    font: '800 28px monospace',
+    align: 'left',
+    y,
+    lineHeight: 36,
+  });
+  y += 42;
 
   if (barcodeCanvas) {
     const bcH = barcodeCanvas.height;

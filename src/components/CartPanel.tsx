@@ -77,6 +77,10 @@ interface CartPanelProps {
     onConfirmedReset: () => void
   ) => void;
   onAfterPrintComanda?: (receipt: OrderReceipt) => void;
+  onPrintComandaRawBt?: (receipt: OrderReceipt) => {
+    ok: boolean;
+    message: string;
+  };
   onRequestSendToCassa?: (receipt: OrderReceipt) => void;
   pauseBackgroundTimers?: boolean;
   isDrawer?: boolean;
@@ -121,6 +125,7 @@ export function CartPanel({
   isQrOrderMode = false,
   onRequestQrPasswordConfirm,
   onAfterPrintComanda,
+  onPrintComandaRawBt,
   onRequestSendToCassa,
   pauseBackgroundTimers = false,
   isDrawer = false,
@@ -479,6 +484,15 @@ export function CartPanel({
   };
 
   const handlePrintReceipt = () => {
+    if (latestReceipt && onPrintComandaRawBt) {
+      const res = onPrintComandaRawBt(latestReceipt);
+      setPrintNotice(!autoGoToCassa || !res.ok ? res.message : '');
+      if (autoGoToCassa && onAfterPrintComanda) {
+        onAfterPrintComanda(latestReceipt);
+      }
+      return;
+    }
+
     const inIframe = (() => {
       try {
         return window.self !== window.top;

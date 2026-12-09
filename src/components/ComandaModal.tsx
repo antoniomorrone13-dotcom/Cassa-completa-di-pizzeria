@@ -9,7 +9,12 @@ import {
   verifyRawBtSwitch,
 } from '../services/hardwareBridge';
 import { CartItem, ComandaPrinterConfig, StoreSettings } from '../types/pos';
-import { formatWeightOrQty } from '../utils/posCalculations';
+import {
+  calculateLineTotal,
+  formatCurrency,
+  formatWeightOrQty,
+  roundCurrency,
+} from '../utils/posCalculations';
 import { OrderBarcode, getOrderBarcodeValue } from './OrderBarcode';
 
 interface ComandaModalProps {
@@ -151,10 +156,26 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
     .filter(Boolean)
     .join(' · ');
 
+  const computedItemsTotal = roundCurrency(
+    items.reduce(
+      (sum, item) =>
+        sum + calculateLineTotal(item.unit, item.unitPrice, item.quantityOrGrams),
+      0
+    )
+  );
+  const resolvedTotalAmount =
+    items.length > 0
+      ? computedItemsTotal
+      : roundCurrency(totalAmount ?? 0);
+  const resolvedSubtotalAmount =
+    items.length > 0
+      ? computedItemsTotal
+      : roundCurrency(subtotalAmount ?? resolvedTotalAmount);
+
   const resolvedBarcodeValue = getOrderBarcodeValue(
     resolvedOrderNumber,
-    totalAmount,
-    subtotalAmount
+    resolvedTotalAmount,
+    resolvedSubtotalAmount
   );
 
   const comandaPayload: ComandaPrintPayload = {
@@ -167,8 +188,8 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
     pickupDate,
     pickupTime: resolvedPickupTime,
     customerName,
-    totalAmount,
-    subtotalAmount,
+    totalAmount: resolvedTotalAmount,
+    subtotalAmount: resolvedSubtotalAmount,
     barcodeValue: resolvedBarcodeValue,
   };
 
@@ -233,13 +254,19 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
           ...(customerName ? [`Cliente: ${customerName}`] : []),
           '--------------------------------',
           ...items.flatMap((item) => {
-            const base = `${formatWeightOrQty(item.unit, item.quantityOrGrams)}  ${item.name}`;
+            const lineTotal = calculateLineTotal(
+              item.unit,
+              item.unitPrice,
+              item.quantityOrGrams
+            );
+            const base = `${formatWeightOrQty(item.unit, item.quantityOrGrams)}  ${item.name}  ${formatCurrency(lineTotal)}`;
             return item.notes.length > 0
               ? [base, `  NOTA: ${item.notes.join(' / ')}`]
               : [base];
           }),
           '--------------------------------',
           `Totale righe: ${items.length}`,
+          `TOTALE: ${formatCurrency(resolvedTotalAmount)}`,
           `Codice: ${resolvedBarcodeValue}`,
         ];
         await navigator.share({
@@ -529,41 +556,62 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
             </div>
 
             <div className="space-y-3">
-              {items.map((item) => (
-                <div
-                  key={item.lineId}
-                  className="pb-2.5 border-b border-stone-100 last:border-b-0 last:pb-0"
-                >
-                  <div className="flex items-baseline justify-between gap-3">
-                    <span className="font-bold text-sm text-stone-900 font-sans">
-                      {item.name}
-                    </span>
-                    <span className="font-extrabold text-sm text-stone-900 shrink-0">
-                      {formatWeightOrQty(item.unit, item.quantityOrGrams)}
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-stone-500 font-sans mt-0.5">
-                    {item.category}
-                  </div>
-                  {item.notes.length > 0 && (
-                    <div className="mt-1.5 text-xs font-bold text-orange-800 bg-orange-50 border border-orange-200 rounded-md px-2.5 py-1 font-sans">
-                      Nota: {item.notes.join(' · ')}
+              {items.map((item) => {
+                const lineTotal = calculateLineTotal(
+                  item.unit,
+                  item.unitPrice,
+                  item.quantityOrGrams
+                );
+                return (
+                  <div
+                    key={item.lineId}
+                    className="pb-2.5 border-b border-stone-100 last:border-b-0 last:pb-0"
+                  >
+                    <div className="flex items-baseline justify-between gap-3">
+                      <span className="font-bold text-sm text-stone-900 font-sans">
+                        {item.name}
+                      </span>
+                      <span className="font-extrabold text-sm text-stone-900 shrink-0 tabular-nums">
+                        {formatCurrency(lineTotal)}
+                      </span>
                     </div>
-                  )}
-                </div>
-              ))}
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-stone-600 mt-0.5">
+                      <span className="font-mono-num font-semibold text-stone-800">
+                        {formatWeightOrQty(item.unit, item.quantityOrGrams)} ×{' '}
+                        {formatCurrency(item.unitPrice)}/{item.unit}
+                      </span>
+                      <span className="font-sans text-stone-500">
+                        {item.category}
+                      </span>
+                    </div>
+                    {item.notes.length > 0 && (
+                      <div className="mt-1.5 text-xs font-bold text-orange-800 bg-orange-50 border border-orange-200 rounded-md px-2.5 py-1 font-sans">
+                        Nota: {item.notes.join(' · ')}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
 
-            <div className="border-t border-dashed border-stone-300 mt-4 pt-3 flex items-center justify-between text-xs text-stone-600">
-              <span>Totale righe preparazione</span>
-              <span className="font-bold text-stone-900">{items.length}</span>
+            <div className="border-t border-dashed border-stone-300 mt-4 pt-3 space-y-1.5">
+              <div className="flex items-center justify-between text-xs text-stone-600">
+                <span>Totale righe preparazione</span>
+                <span className="font-bold text-stone-900">{items.length}</span>
+              </div>
+              <div className="flex items-center justify-between text-base font-extrabold text-stone-900">
+                <span>TOTALE</span>
+                <span className="tabular-nums">
+                  {formatCurrency(resolvedTotalAmount)}
+                </span>
+              </div>
             </div>
 
             <div className="mt-4 pt-3 border-t border-dashed border-stone-300 flex justify-center">
               <OrderBarcode
                 orderNumber={resolvedOrderNumber}
-                total={totalAmount}
-                subtotal={subtotalAmount}
+                total={resolvedTotalAmount}
+                subtotal={resolvedSubtotalAmount}
                 compact
               />
             </div>
