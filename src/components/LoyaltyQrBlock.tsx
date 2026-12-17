@@ -66,7 +66,17 @@ export function LoyaltyQrBlock({
     const url = buildLoyaltyRedeemUrl(token, configOverride);
     return buildLoyaltyQrSvgData(url, 2);
   }, [token, totalAmount, points, configOverride]);
-
+  useEffect(() => {
+    if (token && totalAmount >= LOYALTY_THRESHOLD_EUR && points >= 1) {
+      syncQrTokenToSupabasePunti({
+        token,
+        points,
+        totalEur: totalAmount,
+        sourceType: 'scontrino',
+      });
+    }
+  }, [token, totalAmount, points]);
+  
   if (!token || !qrSvg || totalAmount < LOYALTY_THRESHOLD_EUR || points < 1) {
     return null;
   }
