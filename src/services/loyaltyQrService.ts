@@ -607,7 +607,8 @@ export async function syncQrTokenToSupabasePunti(
     const email = (config.puntiEmail || DEFAULT_SUPABASE_PUNTI_EMAIL).trim();
     const localPassword = (config.puntiPassword || '').trim();
 
-    if (typeof window !== 'undefined' && typeof fetch !== 'undefined') {
+    if (!localPassword && typeof window !== 'undefined' && typeof fetch !== 'undefined') {
+      
       try {
         const response = await fetch('/api/punti/qr-tokens', {
           method: 'POST',
