@@ -17,6 +17,11 @@ import {
 } from './src/db/cashSessions.ts';
 import { type AuthRequest, requireAuth } from './src/middleware/auth.ts';
 import { isSupabaseConfigured, supabase } from './src/lib/supabase.ts';
+import {
+  DEFAULT_SUPABASE_PUNTI_EMAIL,
+  createEphemeralSupabasePuntiClient,
+  isSupabasePuntiConfigured,
+} from './src/lib/supabasePunti.ts';
 import type { CashMovementType, PaymentMethod } from './src/types/pos.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1100,14 +1105,205 @@ Regole precise per il parsing:
     }
   });
 
-  // --- Raccolta Punti QR: Endpoint pubblici per App Esterna (Verifica & Riscatto Single-Use) ---
-  const LOYALTY_TOKEN_REGEX = /^M1-[sc]-[0-9]+-[0-9]+-[a-z0-9]{8,24}$/;
+  // --- Raccolta Punti QR: Integrazione secondaria supabasePunti (tabella qr_tokens) ---
+  const UUID_V4_LOYALTY_REGEX =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  const LEGACY_M1_TOKEN_REGEX = /^M1-[sc]-[0-9]+-[0-9]+-[a-z0-9]{8,24}$/;
+  const LOYALTY_TOKEN_REGEX =
+    /^(?:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|M1-[sc]-[0-9]+-[0-9]+-[a-z0-9]{8,24})$/i;
 
+  const getAuthenticatedPuntiClient = async (
+    rawEmail?: unknown,
+    rawPassword?: unknown
+  ) => {
+    if (!isSupabasePuntiConfigured) {
+      return {
+        ok: false as const,
+        status: 503,
+        code: 'PUNTI_NOT_CONFIGURED',
+        error: 'Client supabasePunti non configurato.',
+      };
+    }
+
+    const email =
+      typeof rawEmail === 'string' && rawEmail.trim()
+        ? rawEmail.trim()
+        : (process.env.SUPABASE_PUNTI_EMAIL || DEFAULT_SUPABASE_PUNTI_EMAIL).trim();
+    const password =
+      typeof rawPassword === 'string' && rawPassword.length > 0
+        ? rawPassword
+        : process.env.SUPABASE_PUNTI_PASSWORD || '';
+
+    if (!password) {
+      return {
+        ok: false as const,
+        status: 400,
+        code: 'NEEDS_PASSWORD',
+        email,
+        error:
+          'Password supabasePunti non configurata. Inseriscila in Impostazioni > QR Code Raccolta Punti o in SUPABASE_PUNTI_PASSWORD.',
+      };
+    }
+
+    const client = createEphemeralSupabasePuntiClient();
+    const { data: signInData, error: signInErr } =
+      await client.auth.signInWithPassword({ email, password });
+
+    if (signInErr || !signInData.user) {
+      return {
+        ok: false as const,
+        status: 401,
+        code: 'PUNTI_AUTH_FAILED',
+        email,
+        error:
+          signInErr?.message ||
+          `Autenticazione su supabasePunti fallita per ${email}.`,
+      };
+    }
+
+    return {
+      ok: true as const,
+      client,
+      email,
+      userId: signInData.user.id,
+    };
+  };
+
+  app.post('/api/punti/test-login', async (req, res) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const auth = await getAuthenticatedPuntiClient(body.email, body.password);
+      if (!auth.ok) {
+        return res.status(auth.status).json({
+          ok: false,
+          authOk: false,
+          selectOk: false,
+          insertOk: false,
+          code: auth.code,
+          email: auth.email || DEFAULT_SUPABASE_PUNTI_EMAIL,
+          message: auth.error,
+        });
+      }
+
+      const { error: selectErr } = await auth.client
+        .from('qr_tokens')
+        .select('id, token, punti, usato')
+        .limit(0);
+
+      const selectOk = !selectErr;
+      const rlsDenied = selectErr?.code === '42501';
+      const overallOk = selectOk;
+      return res.json({
+        ok: overallOk,
+        authOk: true,
+        selectOk,
+        insertOk: overallOk,
+        rlsDenied,
+        email: auth.email,
+        userId: auth.userId,
+        message: overallOk
+          ? `Login OK (${auth.email}) su supabasePunti (tabella qr_tokens pronta).`
+          : rlsDenied
+            ? `Accesso riuscito come ${auth.email}, ma la policy RLS su qr_tokens blocca l'accesso (${selectErr?.message}).`
+            : selectErr?.message || 'Errore verifica tabella qr_tokens.',
+      });
+    } catch (error) {
+      return handleRouteError(
+        res,
+        error,
+        'Errore verifica connessione supabasePunti.'
+      );
+    }
+  });
+
+  app.post('/api/punti/qr-tokens', async (req, res) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const rawToken = typeof body.token === 'string' ? body.token.trim().toLowerCase() : '';
+      if (!UUID_V4_LOYALTY_REGEX.test(rawToken)) {
+        return res.status(400).json({
+          ok: false,
+          code: 'INVALID_UUID',
+          error: 'Il codice token deve essere un UUID v4 valido.',
+        });
+      }
+
+      const rawPoints = Number(body.punti);
+      const rawTotalEur = Number(body.totalEur);
+      const computedFromTotal =
+        Number.isFinite(rawTotalEur) && rawTotalEur >= 20
+          ? Math.min(1250, Math.max(1, Math.floor((rawTotalEur + 0.0001) / 20)))
+          : 1;
+      const punti =
+        Number.isInteger(rawPoints) && rawPoints >= 1 && rawPoints <= 1250
+          ? rawPoints
+          : computedFromTotal;
+
+      const auth = await getAuthenticatedPuntiClient(body.email, body.password);
+      if (!auth.ok) {
+        return res.status(auth.status).json({
+          ok: false,
+          code: auth.code,
+          error: auth.error,
+        });
+      }
+
+      const { error: insertErr } = await auth.client
+        .from('qr_tokens')
+        .insert({
+          token: rawToken,
+          punti,
+          usato: false,
+        });
+
+      if (!insertErr) {
+        return res.status(201).json({
+          ok: true,
+          token: rawToken,
+          punti,
+        });
+      }
+
+      if (insertErr.code === '23505') {
+        return res.json({
+          ok: true,
+          alreadyExists: true,
+          token: rawToken,
+          punti,
+        });
+      }
+
+      if (insertErr.code === '42501') {
+        return res.status(403).json({
+          ok: false,
+          code: 'RLS_DENIED',
+          authenticatedAs: auth.email,
+          userId: auth.userId,
+          error: `Permesso RLS negato su INSERT qr_tokens per ${auth.email}: ${insertErr.message}`,
+        });
+      }
+
+      return res.status(400).json({
+        ok: false,
+        code: insertErr.code || 'INSERT_ERROR',
+        error: insertErr.message || 'Errore inserimento su qr_tokens.',
+      });
+    } catch (error) {
+      return handleRouteError(
+        res,
+        error,
+        'Errore durante il salvataggio del token QR su supabasePunti.'
+      );
+    }
+  });
+
+  // --- Raccolta Punti QR: Endpoint pubblici per App Esterna (Verifica & Riscatto Single-Use) ---
   const extractLoyaltyTokenServer = (rawInput: unknown): string | null => {
     if (typeof rawInput !== 'string') return null;
     const trimmed = rawInput.trim();
     if (!trimmed) return null;
-    if (LOYALTY_TOKEN_REGEX.test(trimmed)) return trimmed;
+    if (UUID_V4_LOYALTY_REGEX.test(trimmed)) return trimmed.toLowerCase();
+    if (LEGACY_M1_TOKEN_REGEX.test(trimmed)) return trimmed;
 
     if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
       try {
@@ -1115,7 +1311,10 @@ Regole precise per il parsing:
         for (const k of ['token', 'loyalty', 'code', 'qr']) {
           const v = parsedJson[k];
           if (typeof v === 'string' && LOYALTY_TOKEN_REGEX.test(v.trim())) {
-            return v.trim();
+            const clean = v.trim();
+            return UUID_V4_LOYALTY_REGEX.test(clean)
+              ? clean.toLowerCase()
+              : clean;
           }
         }
       } catch {
@@ -1127,15 +1326,29 @@ Regole precise per il parsing:
       const parsedUrl = new URL(trimmed);
       for (const key of ['loyalty', 'token', 'code', 'qr']) {
         const param = parsedUrl.searchParams.get(key)?.trim();
-        if (param && LOYALTY_TOKEN_REGEX.test(param)) return param;
+        if (param && LOYALTY_TOKEN_REGEX.test(param)) {
+          return UUID_V4_LOYALTY_REGEX.test(param)
+            ? param.toLowerCase()
+            : param;
+        }
       }
       for (const val of parsedUrl.searchParams.values()) {
         const cleanVal = val.trim();
-        if (LOYALTY_TOKEN_REGEX.test(cleanVal)) return cleanVal;
+        if (LOYALTY_TOKEN_REGEX.test(cleanVal)) {
+          return UUID_V4_LOYALTY_REGEX.test(cleanVal)
+            ? cleanVal.toLowerCase()
+            : cleanVal;
+        }
       }
     } catch {
       // fallback regex below
     }
+
+    const uuidMatch =
+      /([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})/i.exec(
+        trimmed
+      );
+    if (uuidMatch) return uuidMatch[1].toLowerCase();
 
     const match = /(M1-[sc]-[0-9]+-[0-9]+-[a-z0-9]{8,24})/.exec(trimmed);
     return match ? match[1] : null;
@@ -1144,6 +1357,18 @@ Regole precise per il parsing:
   const parseLoyaltyTokenServer = (rawInput: unknown) => {
     const token = extractLoyaltyTokenServer(rawInput);
     if (!token || !LOYALTY_TOKEN_REGEX.test(token)) return null;
+
+    if (UUID_V4_LOYALTY_REGEX.test(token)) {
+      return {
+        token: token.toLowerCase(),
+        sourceType: 'scontrino' as 'scontrino' | 'comanda',
+        points: 1,
+        totalEur: 20,
+        totalCents: 2000,
+        isUuid: true,
+      };
+    }
+
     const parts = token.split('-');
     if (parts.length !== 5) return null;
     const [, typeChar, ptsRaw, centsRaw] = parts;
@@ -1154,7 +1379,7 @@ Regole precise per il parsing:
       !Number.isInteger(totalCents) ||
       points < 1 ||
       points > 1250 ||
-      totalCents <= 2000 ||
+      totalCents < 2000 ||
       totalCents > 25000 * 100
     ) {
       return null;
@@ -1173,10 +1398,14 @@ Regole precise per il parsing:
       points,
       totalEur,
       totalCents,
+      isUuid: false,
     };
   };
 
   const loyaltyTokenToUuid = (token: string): string => {
+    if (UUID_V4_LOYALTY_REGEX.test(token)) {
+      return token.toLowerCase();
+    }
     const hex = crypto
       .createHash('sha256')
       .update(`loyalty-token:${token}`, 'utf-8')
@@ -1189,12 +1418,46 @@ Regole precise per il parsing:
     return `${u.slice(0, 8)}-${u.slice(8, 12)}-${u.slice(12, 16)}-${u.slice(16, 20)}-${u.slice(20, 32)}`;
   };
 
+  const lookupQrTokenInPuntiDb = async (token: string) => {
+    if (!UUID_V4_LOYALTY_REGEX.test(token)) return null;
+    const auth = await getAuthenticatedPuntiClient();
+    if (!auth.ok) return null;
+    try {
+      const { data } = await auth.client
+        .from('qr_tokens')
+        .select('id, token, punti, usato, used_at, created_at')
+        .eq('token', token.toLowerCase())
+        .maybeSingle();
+      if (!data) return null;
+      return {
+        row: data as {
+          id: string;
+          token: string;
+          punti: number;
+          usato?: boolean | null;
+          used_at?: string | null;
+          created_at?: string | null;
+        },
+        client: auth.client,
+      };
+    } catch {
+      return null;
+    }
+  };
+
   const checkLoyaltyVoidedServer = async (
     parsed: NonNullable<ReturnType<typeof parseLoyaltyTokenServer>>
-  ): Promise<{ voided: boolean; docNumber?: string; reason?: string }> => {
+  ): Promise<{
+    voided: boolean;
+    docNumber?: string;
+    reason?: string;
+    resolvedPoints?: number;
+    resolvedTotalEur?: number;
+    resolvedSource?: 'scontrino' | 'comanda';
+  }> => {
     if (!isSupabaseConfigured || !supabase) return { voided: false };
     try {
-      if (parsed.sourceType === 'comanda') {
+      if (parsed.isUuid || parsed.sourceType === 'comanda') {
         const { data, error } = await supabase
           .from('orders')
           .select('id, data')
@@ -1208,27 +1471,52 @@ Regole precise per il parsing:
               typeof raw.orderNumber === 'string' && raw.orderNumber.trim()
                 ? `#${raw.orderNumber.trim()}`
                 : undefined;
+            const total =
+              typeof raw.total === 'number' && Number.isFinite(raw.total)
+                ? raw.total
+                : parsed.totalEur;
+            const pts =
+              typeof raw.loyaltyPoints === 'number' && raw.loyaltyPoints >= 1
+                ? raw.loyaltyPoints
+                : Math.max(1, Math.floor((total + 0.0001) / 20));
             if (status === 'annullata') {
               return {
                 voided: true,
                 docNumber: orderNum,
                 reason: 'Questa comanda risulta annullata e non assegna punti.',
+                resolvedPoints: pts,
+                resolvedTotalEur: total,
+                resolvedSource: 'comanda',
               };
             }
-            return { voided: false, docNumber: orderNum };
+            return {
+              voided: false,
+              docNumber: orderNum,
+              resolvedPoints: pts,
+              resolvedTotalEur: total,
+              resolvedSource: 'comanda',
+            };
           }
         }
-      } else {
+      }
+
+      if (parsed.isUuid || parsed.sourceType === 'scontrino') {
         const { data, error } = await supabase
           .from('movimenti_cassa')
-          .select('id, note')
+          .select('id, totale, note')
           .ilike('note', `%${parsed.token}%`)
           .limit(1);
         if (!error && Array.isArray(data) && data.length > 0) {
-          const row = data[0] as { id: string | number; note?: string | null };
+          const row = data[0] as {
+            id: string | number;
+            totale?: number | string | null;
+            note?: string | null;
+          };
           const movId = String(row.id);
           const progMatch = row.note?.match(/Scontrino\s+#(\d+)/i);
           const docNum = progMatch?.[1] ? `#${progMatch[1]}` : `#${movId}`;
+          const total = Number(row.totale) || parsed.totalEur;
+          const pts = Math.max(1, Math.floor((total + 0.0001) / 20));
           const { data: voidRows } = await supabase
             .from('movimenti_cassa')
             .select('id')
@@ -1240,9 +1528,18 @@ Regole precise per il parsing:
               voided: true,
               docNumber: docNum,
               reason: 'Questo scontrino risulta annullato e non assegna punti.',
+              resolvedPoints: pts,
+              resolvedTotalEur: total,
+              resolvedSource: 'scontrino',
             };
           }
-          return { voided: false, docNumber: docNum };
+          return {
+            voided: false,
+            docNumber: docNum,
+            resolvedPoints: pts,
+            resolvedTotalEur: total,
+            resolvedSource: 'scontrino',
+          };
         }
       }
     } catch {
@@ -1323,31 +1620,41 @@ Regole precise per il parsing:
           valid: false,
           code: 'INVALID_TOKEN',
           error:
-            'Codice QR punti non valido o inferiore alla soglia minima (oltre 20 €).',
+            'Codice QR punti non valido o inferiore alla soglia minima (20 €).',
         });
       }
 
-      const [voidCheck, existingRedemption] = await Promise.all([
+      const [voidCheck, existingRedemption, puntiLookup] = await Promise.all([
         checkLoyaltyVoidedServer(parsed),
         findLoyaltyRedemptionServer(parsed.token),
+        lookupQrTokenInPuntiDb(parsed.token),
       ]);
 
-      const alreadyUsed = Boolean(existingRedemption);
+      const points =
+        puntiLookup?.row.punti && puntiLookup.row.punti >= 1
+          ? puntiLookup.row.punti
+          : voidCheck.resolvedPoints ?? parsed.points;
+      const totalEur = voidCheck.resolvedTotalEur ?? parsed.totalEur;
+      const sourceType = voidCheck.resolvedSource ?? parsed.sourceType;
+
+      const puntiUsed = Boolean(puntiLookup?.row.usato || puntiLookup?.row.used_at);
+      const alreadyUsed = Boolean(existingRedemption || puntiUsed);
       const valid = !voidCheck.voided && !alreadyUsed;
 
       return res.json({
         ok: true,
         valid,
         token: parsed.token,
-        sourceType: parsed.sourceType,
-        points: parsed.points,
-        totalEur: parsed.totalEur,
-        totalCents: parsed.totalCents,
+        sourceType,
+        points,
+        totalEur,
+        totalCents: Math.round(totalEur * 100),
         docNumber: voidCheck.docNumber || null,
         voided: voidCheck.voided,
         voidReason: voidCheck.reason || null,
         alreadyUsed,
-        redeemedAt: existingRedemption?.redeemedAt || null,
+        redeemedAt:
+          puntiLookup?.row.used_at || existingRedemption?.redeemedAt || null,
       });
     } catch (error) {
       return handleRouteError(
@@ -1369,11 +1676,15 @@ Regole precise per il parsing:
           ok: false,
           code: 'INVALID_TOKEN',
           error:
-            'Codice QR punti non valido o importo non superiore a 20 €.',
+            'Codice QR punti non valido o importo inferiore a 20 €.',
         });
       }
 
-      const voidCheck = await checkLoyaltyVoidedServer(parsed);
+      const [voidCheck, puntiLookup] = await Promise.all([
+        checkLoyaltyVoidedServer(parsed),
+        lookupQrTokenInPuntiDb(parsed.token),
+      ]);
+
       if (voidCheck.voided) {
         return res.status(410).json({
           ok: false,
@@ -1393,28 +1704,37 @@ Regole precise per il parsing:
       }
 
       const existing = await findLoyaltyRedemptionServer(parsed.token);
-      if (existing) {
+      if (existing || puntiLookup?.row.usato || puntiLookup?.row.used_at) {
         return res.status(409).json({
           ok: false,
           code: 'ALREADY_USED',
           error:
             'Questo QR code è già stato utilizzato (valido una sola volta).',
-          redeemedAt: existing.redeemedAt || null,
+          redeemedAt:
+            puntiLookup?.row.used_at || existing?.redeemedAt || null,
         });
       }
 
+      const points =
+        puntiLookup?.row.punti && puntiLookup.row.punti >= 1
+          ? puntiLookup.row.punti
+          : voidCheck.resolvedPoints ?? parsed.points;
+      const totalEur = voidCheck.resolvedTotalEur ?? parsed.totalEur;
+      const sourceType = voidCheck.resolvedSource ?? parsed.sourceType;
       const redeemedAt = new Date().toISOString();
       const docNumber =
         voidCheck.docNumber ||
-        parsed.token.split('-')[4]?.slice(0, 8).toUpperCase() ||
+        (parsed.isUuid
+          ? parsed.token.slice(0, 8).toUpperCase()
+          : parsed.token.split('-')[4]?.slice(0, 8).toUpperCase()) ||
         'QR';
       const redemptionPayload = {
         __recordType: 'loyalty_redemption',
         tokenId: parsed.token,
-        sourceType: parsed.sourceType,
+        sourceType,
         docNumber,
-        totalEur: parsed.totalEur,
-        points: parsed.points,
+        totalEur,
+        points,
         customerId:
           typeof body.customerId === 'string'
             ? body.customerId.trim().slice(0, 128)
@@ -1480,14 +1800,21 @@ Regole precise per il parsing:
         }
       }
 
+      if (puntiLookup) {
+        await puntiLookup.client
+          .from('qr_tokens')
+          .update({ usato: true, used_at: redeemedAt })
+          .eq('token', parsed.token);
+      }
+
       return res.json({
         ok: true,
         redeemed: true,
         token: parsed.token,
-        sourceType: parsed.sourceType,
-        points: parsed.points,
-        totalEur: parsed.totalEur,
-        totalCents: parsed.totalCents,
+        sourceType,
+        points,
+        totalEur,
+        totalCents: Math.round(totalEur * 100),
         docNumber,
         redeemedAt,
       });
@@ -1509,8 +1836,23 @@ Regole precise per il parsing:
     const config = {
       VITE_SUPABASE_URL: (process.env.VITE_SUPABASE_URL || '').trim(),
       VITE_SUPABASE_ANON_KEY: (process.env.VITE_SUPABASE_ANON_KEY || '').trim(),
+      VITE_SUPABASE_PUNTI_URL: (
+        process.env.VITE_SUPABASE_PUNTI_URL ||
+        process.env.SUPABASE_PUNTI_URL ||
+        ''
+      ).trim(),
+      VITE_SUPABASE_PUNTI_ANON_KEY: (
+        process.env.VITE_SUPABASE_PUNTI_ANON_KEY ||
+        process.env.SUPABASE_PUNTI_ANON_KEY ||
+        ''
+      ).trim(),
     };
-    if (!config.VITE_SUPABASE_URL && !config.VITE_SUPABASE_ANON_KEY) {
+    if (
+      !config.VITE_SUPABASE_URL &&
+      !config.VITE_SUPABASE_ANON_KEY &&
+      !config.VITE_SUPABASE_PUNTI_URL &&
+      !config.VITE_SUPABASE_PUNTI_ANON_KEY
+    ) {
       return html;
     }
     const serialized = JSON.stringify(config).replace(/</g, '\\u003c');

@@ -210,6 +210,8 @@ export interface LoyaltyQrConfig {
   externalAppUrl: string;
   queryParamName?: string;
   customTemplate?: string;
+  puntiEmail?: string;
+  puntiPassword?: string;
 }
 
 export interface StoreSettings {

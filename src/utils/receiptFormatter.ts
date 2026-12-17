@@ -123,7 +123,7 @@ export function formatReceiptPlainText(receipt: OrderReceipt): string {
   const loyaltyPoints =
     receipt.status !== 'annullata' &&
     receipt.loyaltyQrToken &&
-    receipt.total > LOYALTY_THRESHOLD_EUR
+    receipt.total >= LOYALTY_THRESHOLD_EUR
       ? calculateLoyaltyPoints(receipt.total)
       : 0;
   if (loyaltyPoints > 0 && receipt.loyaltyQrToken) {
@@ -189,7 +189,7 @@ export function buildPrintableReceiptHtml(receipt: OrderReceipt): string {
   const htmlLoyaltyPoints =
     receipt.status !== 'annullata' &&
     receipt.loyaltyQrToken &&
-    receipt.total > LOYALTY_THRESHOLD_EUR
+    receipt.total >= LOYALTY_THRESHOLD_EUR
       ? calculateLoyaltyPoints(receipt.total)
       : 0;
   const loyaltySectionHtml =

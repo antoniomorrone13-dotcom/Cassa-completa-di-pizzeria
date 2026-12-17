@@ -70,10 +70,12 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   },
   connections: DEFAULT_HARDWARE_CONNECTIONS,
   loyaltyQr: {
-    mode: 'external-url',
+    mode: 'token-only',
     externalAppUrl: '',
     queryParamName: 'loyalty',
     customTemplate: '',
+    puntiEmail: 'panificiosanmarcosnc@libero.it',
+    puntiPassword: '',
   },
 };
 

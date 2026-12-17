@@ -21,6 +21,7 @@ import {
   buildLoyaltyRedeemUrl,
   calculateLoyaltyPoints,
   ensureLoyaltyTokenForAmount,
+  syncQrTokenToSupabasePunti,
 } from '../services/loyaltyQrService';
 
 interface ComandaModalProps {
@@ -223,7 +224,20 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
     window.setTimeout(() => link.remove(), 1200);
   };
 
+  const syncActiveComandaLoyaltyToken = () => {
+    if (ensuredLoyalty.token && ensuredLoyalty.points > 0) {
+      void syncQrTokenToSupabasePunti({
+        token: ensuredLoyalty.token,
+        points: ensuredLoyalty.points,
+        totalEur: resolvedTotalAmount,
+        sourceType: 'comanda',
+        docNumber: `#${resolvedOrderNumber}`,
+      });
+    }
+  };
+
   const handleDownloadComandaPng = async () => {
+    syncActiveComandaLoyaltyToken();
     try {
       const { dataUrl, fileName } = await renderComandaThermalPng(comandaPayload);
       triggerPngDownload(dataUrl, fileName);
@@ -245,6 +259,7 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
   };
 
   const handleShareComanda = async () => {
+    syncActiveComandaLoyaltyToken();
     try {
       const { blob, dataUrl, fileName } = await renderComandaThermalPng(comandaPayload);
       const pngFile = new File([blob], fileName, { type: 'image/png' });
@@ -310,6 +325,7 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
   };
 
   const triggerSystemPrint = (initialSuccessText?: string) => {
+    syncActiveComandaLoyaltyToken();
     if (typeof window === 'undefined') return;
     const inIframe = window.self !== window.top;
     let printDialogOpened = false;
@@ -355,6 +371,7 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
 
   const triggerRawBtWithCheck = () => {
     if (!comandaPrinter) return;
+    syncActiveComandaLoyaltyToken();
     const { base64 } = buildComandaEscPosPayload(comandaPrinter, comandaPayload);
     const target = `${comandaPrinter.ipAddress || '192.168.16.95'}:${
       comandaPrinter.port || 9100

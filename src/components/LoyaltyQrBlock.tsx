@@ -59,14 +59,14 @@ export function LoyaltyQrBlock({
   const points = useMemo(() => calculateLoyaltyPoints(totalAmount), [totalAmount]);
 
   const qrSvg = useMemo(() => {
-    if (!token || totalAmount <= LOYALTY_THRESHOLD_EUR || points < 1) {
+    if (!token || totalAmount < LOYALTY_THRESHOLD_EUR || points < 1) {
       return null;
     }
     const url = buildLoyaltyRedeemUrl(token, configOverride);
     return buildLoyaltyQrSvgData(url, 2);
   }, [token, totalAmount, points, configOverride]);
 
-  if (!token || !qrSvg || totalAmount <= LOYALTY_THRESHOLD_EUR || points < 1) {
+  if (!token || !qrSvg || totalAmount < LOYALTY_THRESHOLD_EUR || points < 1) {
     return null;
   }
 

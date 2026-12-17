@@ -9,6 +9,7 @@ import {
   buildLoyaltyRedeemUrl,
   calculateLoyaltyPoints,
   ensureLoyaltyTokenForAmount,
+  syncQrTokenToSupabasePunti,
 } from './loyaltyQrService';
 import {
   DEFAULT_HARDWARE_CONNECTIONS,
@@ -98,7 +99,7 @@ function resolveComandaMeta(payload: ComandaPrintPayload) {
   );
 
   const loyaltyPoints =
-    payload.loyaltyQrToken && resolvedTotalAmount > LOYALTY_THRESHOLD_EUR
+    payload.loyaltyQrToken && resolvedTotalAmount >= LOYALTY_THRESHOLD_EUR
       ? payload.loyaltyPoints || calculateLoyaltyPoints(resolvedTotalAmount)
       : 0;
   const loyaltyQrToken =
@@ -235,7 +236,7 @@ function resolveReceiptLoyaltyInfo(receipt: Receipt): {
   if (
     receipt.status === 'voided' ||
     !receipt.loyaltyQrToken ||
-    receipt.totalGross <= LOYALTY_THRESHOLD_EUR
+    receipt.totalGross < LOYALTY_THRESHOLD_EUR
   ) {
     return null;
   }
@@ -344,6 +345,9 @@ function buildEpsonEposXml(
     );
     lines.push(
       `<text em="false">1 punto ogni 20 EUR - QR valido 1 volta&#10;</text>`
+    );
+    lines.push(
+      `<text em="false">${escapeXml(loyaltyInfo.token)}&#10;</text>`
     );
   }
   lines.push(`<feed line="3"/>`);
@@ -850,6 +854,16 @@ export async function sendReceiptToRt(
 
   const isVoided = receipt.status === 'voided';
   const docLabel = isVoided ? 'Scontrino annullato' : 'Scontrino';
+  const loyaltyInfo = resolveReceiptLoyaltyInfo(receipt);
+  if (loyaltyInfo) {
+    void syncQrTokenToSupabasePunti({
+      token: loyaltyInfo.token,
+      points: loyaltyInfo.points,
+      totalEur: receipt.totalGross,
+      sourceType: 'scontrino',
+      docNumber: `#${String(receipt.progressiveNumber).padStart(3, '0')}`,
+    });
+  }
 
   if (config.protocol === 'system-print') {
     window.setTimeout(() => {
@@ -1308,6 +1322,9 @@ function buildEpsonComandaXml(
     );
     lines.push(
       `<text em="false">1 punto ogni 20 EUR - QR valido 1 volta&#10;</text>`
+    );
+    lines.push(
+      `<text em="false">${escapeXml(meta.loyaltyQrToken)}&#10;</text>`
     );
   }
   lines.push(`<text>&#10;</text>`);
@@ -2505,6 +2522,17 @@ export async function sendComandaToPrinter(
   config: ComandaPrinterConfig,
   payload: ComandaPrintPayload
 ): Promise<DispatchResult> {
+  const comandaMeta = resolveComandaMeta(payload);
+  if (comandaMeta.loyaltyQrToken && comandaMeta.loyaltyPoints > 0) {
+    void syncQrTokenToSupabasePunti({
+      token: comandaMeta.loyaltyQrToken,
+      points: comandaMeta.loyaltyPoints,
+      totalEur: comandaMeta.resolvedTotalAmount,
+      sourceType: 'comanda',
+      docNumber: `#${comandaMeta.orderLabel}`,
+    });
+  }
+
   if (!config.enabled) {
     return {
       ok: false,

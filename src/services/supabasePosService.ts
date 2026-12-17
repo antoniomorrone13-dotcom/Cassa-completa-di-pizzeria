@@ -7,7 +7,12 @@ import {
   formatSupabaseError,
   requireSupabaseClient,
 } from '../lib/supabase';
-import { calculateLoyaltyPoints, LOYALTY_TOKEN_REGEX } from './loyaltyQrService';
+import {
+  LOYALTY_TOKEN_REGEX,
+  calculateLoyaltyPoints,
+  isValidLoyaltyToken,
+  syncQrTokenToSupabasePunti,
+} from './loyaltyQrService';
 import {
   MENU_CONFIG_ROW_ID,
   parseMenuConfigRow,
@@ -278,8 +283,8 @@ function parseReceiptMetaFromNote(
       dt: parsed.dt === 'f' ? 'f' : parsed.dt === 's' ? 's' : undefined,
       nf: typeof parsed.nf === 'string' && parsed.nf ? parsed.nf : undefined,
       lq:
-        typeof parsed.lq === 'string' && LOYALTY_TOKEN_REGEX.test(parsed.lq)
-          ? parsed.lq
+        typeof parsed.lq === 'string' && isValidLoyaltyToken(parsed.lq)
+          ? parsed.lq.trim()
           : undefined,
       vb: Array.isArray(parsed.vb) ? parsed.vb : undefined,
       l: Array.isArray(parsed.l) ? parsed.l : undefined,
@@ -1028,8 +1033,8 @@ function buildCompactReceiptMeta(
       meta.nf = receipt.numeroFattura;
     }
   }
-  if (receipt.loyaltyQrToken && LOYALTY_TOKEN_REGEX.test(receipt.loyaltyQrToken)) {
-    meta.lq = receipt.loyaltyQrToken;
+  if (receipt.loyaltyQrToken && isValidLoyaltyToken(receipt.loyaltyQrToken)) {
+    meta.lq = receipt.loyaltyQrToken.trim();
   }
   if (includeDetails) {
     if (Array.isArray(receipt.vatBreakdown) && receipt.vatBreakdown.length > 0) {
@@ -1416,11 +1421,11 @@ export async function fetchMovementsAndReceiptsFromSupabase(
         1;
 
       const loyaltyQrToken =
-        totalGross > 20
+        totalGross >= 20
           ? supabaseMeta?.lq ?? localMeta?.loyaltyQrToken
           : undefined;
       const loyaltyPoints =
-        loyaltyQrToken && totalGross > 20
+        loyaltyQrToken && totalGross >= 20
           ? localMeta?.loyaltyPoints || calculateLoyaltyPoints(totalGross)
           : undefined;
 
@@ -1718,6 +1723,22 @@ export async function completeSaleInSupabase(
     loyaltyPoints: alignedDraft.loyaltyPoints,
   };
   saveMetaMap(RECEIPT_META_KEY, receiptMetaMap);
+
+  if (
+    alignedDraft.status !== 'voided' &&
+    alignedDraft.loyaltyQrToken &&
+    alignedDraft.totalGross >= 20
+  ) {
+    void syncQrTokenToSupabasePunti({
+      token: alignedDraft.loyaltyQrToken,
+      points:
+        alignedDraft.loyaltyPoints ||
+        calculateLoyaltyPoints(alignedDraft.totalGross),
+      totalEur: alignedDraft.totalGross,
+      sourceType: 'scontrino',
+      docNumber: `#${String(alignedDraft.progressiveNumber).padStart(3, '0')}`,
+    });
+  }
 
   return {
     savedReceipt: {

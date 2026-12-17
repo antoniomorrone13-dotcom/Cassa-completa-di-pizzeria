@@ -108,7 +108,12 @@ import {
   sendEpsonFiscalXml,
 } from '../services/epsonFiscalService';
 import { loadRubricaClienti } from '../services/rubricaClientiService';
-import { ensureLoyaltyTokenForAmount } from '../services/loyaltyQrService';
+import {
+  LOYALTY_THRESHOLD_EUR,
+  calculateLoyaltyPoints,
+  ensureLoyaltyTokenForAmount,
+  syncQrTokenToSupabasePunti,
+} from '../services/loyaltyQrService';
 import {
   UNSENT_Z_SLIP_EVENT,
   UnsentZSlipPayload,
@@ -1780,6 +1785,22 @@ export function PuntoCassaApp({
   const handlePrintActiveReceipt = (station: StationId = 1) => {
     const targetCart = station === 1 ? cart : cart2;
     if (targetCart.length === 0) return;
+    const targetTotals = station === 1 ? totals : totals2;
+    const targetLoyaltyToken = draftReceiptLoyalty[station];
+    if (
+      targetLoyaltyToken &&
+      targetTotals.totalGross >= LOYALTY_THRESHOLD_EUR
+    ) {
+      const prog =
+        station === 1 ? nextProgressiveNumber : station2ProgressivePreview;
+      void syncQrTokenToSupabasePunti({
+        token: targetLoyaltyToken,
+        points: calculateLoyaltyPoints(targetTotals.totalGross),
+        totalEur: targetTotals.totalGross,
+        sourceType: 'scontrino',
+        docNumber: `#${String(prog).padStart(3, '0')}`,
+      });
+    }
     setPrintPreviewStation(station);
     window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => {

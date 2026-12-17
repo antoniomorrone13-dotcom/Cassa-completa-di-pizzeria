@@ -5,8 +5,12 @@ import {
   ChefHat,
   Copy,
   CreditCard,
+  Database,
   Download,
   Edit3,
+  Eye,
+  EyeOff,
+  Loader2,
   Percent,
   Plus,
   Printer,
@@ -63,9 +67,15 @@ import {
 } from '../services/fatturaPaService';
 import {
   DEFAULT_LOYALTY_QR_CONFIG,
+  TestSupabasePuntiResult,
   buildLoyaltyRedeemUrl,
   getLoyaltyPublicBaseUrl,
+  testSupabasePuntiConnection,
 } from '../services/loyaltyQrService';
+import {
+  DEFAULT_SUPABASE_PUNTI_EMAIL,
+  SUPABASE_PUNTI_URL,
+} from '../lib/supabasePunti';
 
 interface SettingsViewProps {
   products: Product[];
@@ -260,9 +270,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [connTestFeedback, setConnTestFeedback] = useState<string | null>(null);
   const [serialConnectedTick, setSerialConnectedTick] = useState(0);
   const [loyaltyQrSavedFeedback, setLoyaltyQrSavedFeedback] = useState(false);
-  const [copiedApiSnippet, setCopiedApiSnippet] = useState<'verify' | 'redeem' | null>(
-    null
-  );
+  const [puntiTesting, setPuntiTesting] = useState(false);
+  const [puntiTestResult, setPuntiTestResult] =
+    useState<TestSupabasePuntiResult | null>(null);
+  const [showPuntiPassword, setShowPuntiPassword] = useState(false);
+  const [copiedApiSnippet, setCopiedApiSnippet] = useState<
+    'verify' | 'redeem' | 'rls-sql' | null
+  >(null);
 
   const loyaltyQrDraft: LoyaltyQrConfig = {
     ...DEFAULT_LOYALTY_QR_CONFIG,
@@ -288,6 +302,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       externalAppUrl: (loyaltyQrDraft.externalAppUrl || '').trim(),
       queryParamName: (loyaltyQrDraft.queryParamName || 'loyalty').trim() || 'loyalty',
       customTemplate: (loyaltyQrDraft.customTemplate || '').trim(),
+      puntiEmail:
+        (loyaltyQrDraft.puntiEmail || '').trim() || DEFAULT_SUPABASE_PUNTI_EMAIL,
+      puntiPassword: loyaltyQrDraft.puntiPassword || '',
     };
     onUpdateStoreSettings({
       ...storeSettings,
@@ -297,7 +314,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     window.setTimeout(() => setLoyaltyQrSavedFeedback(false), 2000);
   };
 
-  const handleCopyApiUrl = async (kind: 'verify' | 'redeem', text: string) => {
+  const handleTestSupabasePunti = async () => {
+    setPuntiTesting(true);
+    const res = await testSupabasePuntiConnection(
+      loyaltyQrDraft.puntiEmail,
+      loyaltyQrDraft.puntiPassword
+    );
+    setPuntiTestResult(res);
+    setPuntiTesting(false);
+  };
+
+  const handleCopyApiUrl = async (
+    kind: 'verify' | 'redeem' | 'rls-sql',
+    text: string
+  ) => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedApiSnippet(kind);
@@ -1856,7 +1886,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   QR Code Raccolta Punti (App Esterna)
                 </h2>
                 <p className="text-xs text-stone-500">
-                  Oltre 20 € stampa su scontrini e comande (1 punto ogni 20 €, uso singolo)
+                  A partire da 20 € genera un UUID v4 e lo salva su qr_tokens (1 punto ogni 20 €, uso singolo)
                 </p>
               </div>
             </div>
@@ -1880,14 +1910,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   }
                   className="w-full h-11 px-3.5 rounded-xl border border-stone-300 bg-white text-xs sm:text-sm font-semibold text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
                 >
+                  <option value="token-only">
+                    UUID v4 singolo (consigliato per supabasePunti / app esterna)
+                  </option>
                   <option value="external-url">
-                    Link App Esterna (es. https://tua-app.it/?loyalty=TOKEN)
+                    Link App Esterna (es. https://tua-app.it/?loyalty=UUID)
                   </option>
                   <option value="custom-template">
                     Template URL / Deep Link Personalizzato
-                  </option>
-                  <option value="token-only">
-                    Solo Codice Token Single-Use (per scanner in-app)
                   </option>
                   <option value="json">
                     Payload JSON completo (token, punti, totale, singleUse)
@@ -1966,14 +1996,165 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               )}
 
+              {/* supabasePunti Secondary Database Configuration */}
+              <div className="rounded-xl border border-stone-200 bg-stone-50 p-3.5 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Database className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <div>
+                      <p className="text-xs font-bold text-stone-900">
+                        Database Esterno Punti (supabasePunti)
+                      </p>
+                      <p className="text-[11px] font-mono-num text-stone-500 break-all">
+                        {SUPABASE_PUNTI_URL} · tabella qr_tokens
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label
+                      htmlFor="loyalty-punti-email-input"
+                      className="block text-[11px] font-semibold text-stone-600 mb-1"
+                    >
+                      Email account supabasePunti
+                    </label>
+                    <input
+                      id="loyalty-punti-email-input"
+                      type="email"
+                      value={loyaltyQrDraft.puntiEmail ?? DEFAULT_SUPABASE_PUNTI_EMAIL}
+                      onChange={(e) =>
+                        updateLoyaltyQrDraft((prev) => ({
+                          ...prev,
+                          puntiEmail: e.target.value,
+                        }))
+                      }
+                      placeholder={DEFAULT_SUPABASE_PUNTI_EMAIL}
+                      className="w-full h-10 px-3 rounded-lg border border-stone-300 bg-white font-mono-num text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="loyalty-punti-password-input"
+                      className="block text-[11px] font-semibold text-stone-600 mb-1"
+                    >
+                      Password override locale (opzionale)
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="loyalty-punti-password-input"
+                        type={showPuntiPassword ? 'text' : 'password'}
+                        value={loyaltyQrDraft.puntiPassword ?? ''}
+                        onChange={(e) =>
+                          updateLoyaltyQrDraft((prev) => ({
+                            ...prev,
+                            puntiPassword: e.target.value,
+                          }))
+                        }
+                        placeholder="Usa password configurata sul server"
+                        className="w-full h-10 pl-3 pr-9 rounded-lg border border-stone-300 bg-white text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPuntiPassword((prev) => !prev)}
+                        aria-label={
+                          showPuntiPassword ? 'Nascondi password' : 'Mostra password'
+                        }
+                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-stone-500 hover:text-stone-800 cursor-pointer"
+                      >
+                        {showPuntiPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={puntiTesting}
+                    onClick={() => void handleTestSupabasePunti()}
+                    className="h-9 px-3 rounded-lg border border-stone-300 bg-white hover:bg-stone-100 disabled:opacity-60 text-xs font-bold text-stone-800 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {puntiTesting ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Database className="w-3.5 h-3.5 text-emerald-700" />
+                    )}
+                    <span>
+                      {puntiTesting
+                        ? 'Verifica in corso...'
+                        : 'Verifica Login & qr_tokens'}
+                    </span>
+                  </button>
+                  <span className="text-[11px] text-stone-500">
+                    La cassa principale usa sempre il proprio database separato.
+                  </span>
+                </div>
+
+                {puntiTestResult && (
+                  <div
+                    className={`rounded-lg border px-3 py-2 text-xs space-y-2 ${
+                      puntiTestResult.ok
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                        : puntiTestResult.rlsDenied
+                        ? 'bg-amber-50 border-amber-300 text-amber-950'
+                        : 'bg-red-50 border-red-200 text-red-800'
+                    }`}
+                  >
+                    <p className="font-semibold">{puntiTestResult.message}</p>
+                    {puntiTestResult.rlsDenied && (() => {
+                      const rlsSql =
+                        `CREATE POLICY "Allow POS insert qr_tokens" ON public.qr_tokens FOR INSERT TO authenticated WITH CHECK (auth.jwt() ->> 'email' = '${
+                          (loyaltyQrDraft.puntiEmail || DEFAULT_SUPABASE_PUNTI_EMAIL).trim()
+                        }');`;
+                      return (
+                        <div className="space-y-1.5 pt-1 border-t border-amber-200">
+                          <p className="text-[11px]">
+                            Esegui questa policy SQL su Supabase (progetto Punti → SQL Editor) per consentire l&apos;inserimento in{' '}
+                            <span className="font-mono-num font-bold">qr_tokens</span>:
+                          </p>
+                          <div className="flex items-center justify-between gap-2 bg-white border border-amber-200 rounded-md px-2.5 py-1.5">
+                            <span className="font-mono-num text-[10px] text-stone-800 break-all">
+                              {rlsSql}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyApiUrl('rls-sql', rlsSql)}
+                              className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded bg-stone-100 hover:bg-stone-200 text-[10px] font-bold text-stone-700 cursor-pointer"
+                            >
+                              {copiedApiSnippet === 'rls-sql' ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-600" />
+                                  <span>Copiato</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  <span>Copia SQL</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+              </div>
+
               {/* Live QR & Payload Preview */}
               <div className="rounded-xl border border-dashed border-stone-300 bg-stone-50 p-3.5 space-y-2.5">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500 text-center">
-                  Anteprima QR stampato (esempio spesa € 45,00 = +2 punti)
+                  Anteprima QR stampato (esempio spesa € 20,00 = +1 punto)
                 </p>
                 <LoyaltyQrBlock
-                  token="M1-s-2-4500-demo123456"
-                  totalAmount={45}
+                  token="550e8400-e29b-41d4-a716-446655440000"
+                  totalAmount={20}
                   compact
                   configOverride={loyaltyQrDraft}
                 />
@@ -1983,7 +2164,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </p>
                   <p className="text-[11px] font-mono-num text-stone-800 break-all">
                     {buildLoyaltyRedeemUrl(
-                      'M1-s-2-4500-demo123456',
+                      '550e8400-e29b-41d4-a716-446655440000',
                       loyaltyQrDraft
                     )}
                   </p>
@@ -1993,7 +2174,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               {/* REST API Endpoints for External App */}
               {(() => {
                 const apiBase = getLoyaltyPublicBaseUrl().replace(/\/+$/, '');
-                const verifyEndpoint = `${apiBase}/api/loyalty/verify?token=M1-...`;
+                const verifyEndpoint = `${apiBase}/api/loyalty/verify?token=550e8400-e29b-41d4-a716-446655440000`;
                 const redeemEndpoint = `${apiBase}/api/loyalty/redeem`;
                 return (
                   <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-3.5 space-y-2.5 text-xs text-stone-700">

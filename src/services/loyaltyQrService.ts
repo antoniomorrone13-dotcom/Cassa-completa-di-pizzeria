@@ -18,13 +18,31 @@ import {
   handleFirestoreError,
 } from '../lib/firebase';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import {
+  DEFAULT_SUPABASE_PUNTI_EMAIL,
+  isSupabasePuntiConfigured,
+  supabasePunti,
+} from '../lib/supabasePunti';
 import type { LoyaltyQrConfig, LoyaltyQrTargetMode } from '../types/pos';
 import { roundCurrency } from '../utils/posCalculations';
 
 export const LOYALTY_THRESHOLD_EUR = 20;
 export const LOYALTY_MAX_EUR = 25000;
 export const LOYALTY_MAX_POINTS = 1250;
-export const LOYALTY_TOKEN_REGEX = /^M1-[sc]-[0-9]+-[0-9]+-[a-z0-9]{8,24}$/;
+export const UUID_V4_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+export const LEGACY_LOYALTY_TOKEN_REGEX =
+  /^M1-[sc]-[0-9]+-[0-9]+-[a-z0-9]{8,24}$/;
+export const LOYALTY_TOKEN_REGEX =
+  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|M1-[sc]-[0-9]+-[0-9]+-[a-z0-9]{8,24})$/i;
+
+export function isUuidV4Token(token: string | null | undefined): boolean {
+  return typeof token === 'string' && UUID_V4_REGEX.test(token.trim());
+}
+
+export function isValidLoyaltyToken(token: string | null | undefined): boolean {
+  return typeof token === 'string' && LOYALTY_TOKEN_REGEX.test(token.trim());
+}
 
 export type LoyaltySourceType = 'scontrino' | 'comanda';
 
@@ -90,28 +108,29 @@ export class LoyaltyRedemptionError extends Error {
 export function calculateLoyaltyPoints(totalEur: number): number {
   if (!Number.isFinite(totalEur)) return 0;
   const rounded = roundCurrency(totalEur);
-  if (rounded <= LOYALTY_THRESHOLD_EUR) return 0;
+  if (rounded < LOYALTY_THRESHOLD_EUR) return 0;
   return Math.min(
     LOYALTY_MAX_POINTS,
     Math.max(1, Math.floor((rounded + 0.0001) / LOYALTY_THRESHOLD_EUR))
   );
 }
 
-function generateRandomLowerAlnum(length: number = 10): string {
-  const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
-  let result = '';
+export function generateUuidV4(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID().toLowerCase();
+  }
+  const bytes = new Uint8Array(16);
   if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    const bytes = new Uint8Array(length);
     crypto.getRandomValues(bytes);
-    for (let i = 0; i < length; i += 1) {
-      result += alphabet[bytes[i] % alphabet.length];
+  } else {
+    for (let i = 0; i < 16; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
     }
-    return result;
   }
-  for (let i = 0; i < length; i += 1) {
-    result += alphabet[Math.floor(Math.random() * alphabet.length)];
-  }
-  return result;
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
 export function generateLoyaltyToken(
@@ -119,16 +138,13 @@ export function generateLoyaltyToken(
   totalEur: number
 ): GeneratedLoyaltyToken | null {
   const rounded = roundCurrency(Number.isFinite(totalEur) ? totalEur : 0);
-  if (rounded <= LOYALTY_THRESHOLD_EUR || rounded > LOYALTY_MAX_EUR) {
+  if (rounded < LOYALTY_THRESHOLD_EUR || rounded > LOYALTY_MAX_EUR) {
     return null;
   }
   const points = calculateLoyaltyPoints(rounded);
   if (points < 1) return null;
 
-  const totalCents = Math.round(rounded * 100);
-  const typeCode = sourceType === 'scontrino' ? 's' : 'c';
-  const suffix = generateRandomLowerAlnum(10);
-  const token = `M1-${typeCode}-${points}-${totalCents}-${suffix}`;
+  const token = generateUuidV4();
 
   return {
     token,
@@ -145,19 +161,14 @@ export function ensureLoyaltyTokenForAmount(
 ): { token?: string; points: number } {
   const rounded = roundCurrency(Number.isFinite(totalEur) ? totalEur : 0);
   const points = calculateLoyaltyPoints(rounded);
-  if (points < 1 || rounded <= LOYALTY_THRESHOLD_EUR) {
+  if (points < 1 || rounded < LOYALTY_THRESHOLD_EUR) {
     return { token: undefined, points: 0 };
   }
 
   if (existingToken) {
-    const parsedExisting = parseLoyaltyToken(existingToken);
-    if (
-      parsedExisting &&
-      parsedExisting.sourceType === sourceType &&
-      parsedExisting.points === points &&
-      Math.abs(parsedExisting.totalEur - rounded) <= 0.01
-    ) {
-      return { token: parsedExisting.token, points: parsedExisting.points };
+    const trimmed = existingToken.trim();
+    if (UUID_V4_REGEX.test(trimmed)) {
+      return { token: trimmed.toLowerCase(), points };
     }
   }
 
@@ -170,25 +181,38 @@ export function extractLoyaltyTokenFromInput(rawInput: string): string | null {
   const trimmed = rawInput.trim();
   if (!trimmed) return null;
 
-  if (LOYALTY_TOKEN_REGEX.test(trimmed)) {
+  if (UUID_V4_REGEX.test(trimmed)) {
+    return trimmed.toLowerCase();
+  }
+  if (LEGACY_LOYALTY_TOKEN_REGEX.test(trimmed)) {
     return trimmed;
   }
 
   try {
     const parsedUrl = new URL(trimmed);
-    const paramToken = parsedUrl.searchParams.get('loyalty')?.trim();
-    if (paramToken && LOYALTY_TOKEN_REGEX.test(paramToken)) {
-      return paramToken;
+    for (const key of ['loyalty', 'token', 'code', 'qr']) {
+      const paramToken = parsedUrl.searchParams.get(key)?.trim();
+      if (paramToken && LOYALTY_TOKEN_REGEX.test(paramToken)) {
+        return UUID_V4_REGEX.test(paramToken)
+          ? paramToken.toLowerCase()
+          : paramToken;
+      }
     }
   } catch {
-    const queryMatch = /[?&]loyalty=([^&#\s]+)/i.exec(trimmed);
+    const queryMatch = /[?&](?:loyalty|token|code|qr)=([^&#\s]+)/i.exec(trimmed);
     if (queryMatch?.[1]) {
       const decoded = decodeURIComponent(queryMatch[1]).trim();
       if (LOYALTY_TOKEN_REGEX.test(decoded)) {
-        return decoded;
+        return UUID_V4_REGEX.test(decoded) ? decoded.toLowerCase() : decoded;
       }
     }
   }
+
+  const uuidMatch =
+    /([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})/i.exec(
+      trimmed
+    );
+  if (uuidMatch) return uuidMatch[1].toLowerCase();
 
   const embeddedMatch = /(M1-[sc]-[0-9]+-[0-9]+-[a-z0-9]{8,24})/.exec(trimmed);
   return embeddedMatch ? embeddedMatch[1] : null;
@@ -197,6 +221,16 @@ export function extractLoyaltyTokenFromInput(rawInput: string): string | null {
 export function parseLoyaltyToken(rawInput: string): ParsedLoyaltyToken | null {
   const token = extractLoyaltyTokenFromInput(rawInput);
   if (!token || !LOYALTY_TOKEN_REGEX.test(token)) return null;
+
+  if (UUID_V4_REGEX.test(token)) {
+    return {
+      token: token.toLowerCase(),
+      sourceType: 'scontrino',
+      points: 1,
+      totalEur: LOYALTY_THRESHOLD_EUR,
+      totalCents: LOYALTY_THRESHOLD_EUR * 100,
+    };
+  }
 
   const parts = token.split('-');
   if (parts.length !== 5) return null;
@@ -211,14 +245,14 @@ export function parseLoyaltyToken(rawInput: string): ParsedLoyaltyToken | null {
     !Number.isInteger(totalCents) ||
     points < 1 ||
     points > LOYALTY_MAX_POINTS ||
-    totalCents <= 2000 ||
+    totalCents < 2000 ||
     totalCents > LOYALTY_MAX_EUR * 100
   ) {
     return null;
   }
 
   const totalEur = roundCurrency(totalCents / 100);
-  if (totalEur <= LOYALTY_THRESHOLD_EUR) return null;
+  if (totalEur < LOYALTY_THRESHOLD_EUR) return null;
 
   const expectedPoints = calculateLoyaltyPoints(totalEur);
   if (expectedPoints !== points) return null;
@@ -285,12 +319,15 @@ export function getLoyaltyPublicBaseUrl(): string {
 }
 
 const STORE_SETTINGS_STORAGE_KEY = 'fornobanco_settings_v1';
+const SYNCED_PUNTI_TOKENS_KEY = 'fornobanco_synced_punti_tokens_v1';
 
 export const DEFAULT_LOYALTY_QR_CONFIG: LoyaltyQrConfig = {
-  mode: 'external-url',
+  mode: 'token-only',
   externalAppUrl: '',
   queryParamName: 'loyalty',
   customTemplate: '',
+  puntiEmail: DEFAULT_SUPABASE_PUNTI_EMAIL,
+  puntiPassword: '',
 };
 
 export function loadStoredLoyaltyQrConfig(): LoyaltyQrConfig {
@@ -320,6 +357,12 @@ export function loadStoredLoyaltyQrConfig(): LoyaltyQrConfig {
           : 'loyalty',
       customTemplate:
         typeof cfg.customTemplate === 'string' ? cfg.customTemplate : '',
+      puntiEmail:
+        typeof cfg.puntiEmail === 'string' && cfg.puntiEmail.trim()
+          ? cfg.puntiEmail.trim()
+          : DEFAULT_SUPABASE_PUNTI_EMAIL,
+      puntiPassword:
+        typeof cfg.puntiPassword === 'string' ? cfg.puntiPassword : '',
     };
   } catch {
     return DEFAULT_LOYALTY_QR_CONFIG;
@@ -376,8 +419,8 @@ export function buildLoyaltyRedeemUrl(
   if (config.mode === 'json') {
     return JSON.stringify({
       token,
-      points: parsed?.points ?? 0,
-      total: parsed?.totalEur ?? 0,
+      points: parsed?.points ?? 1,
+      total: parsed?.totalEur ?? LOYALTY_THRESHOLD_EUR,
       source: parsed?.sourceType ?? 'scontrino',
       singleUse: true,
     });
@@ -410,6 +453,287 @@ export function buildLoyaltyRedeemUrl(
     config.queryParamName || 'loyalty',
     token
   );
+}
+
+export interface SyncQrTokenParams {
+  token: string;
+  points: number;
+  totalEur: number;
+  sourceType: LoyaltySourceType;
+  docNumber?: string;
+}
+
+export interface SyncQrTokenResult {
+  ok: boolean;
+  token: string;
+  alreadySynced?: boolean;
+  rlsDenied?: boolean;
+  error?: string;
+}
+
+const syncedPuntiTokensMemory = new Set<string>();
+const inFlightPuntiSyncs = new Map<string, Promise<SyncQrTokenResult>>();
+
+function loadSyncedPuntiTokenCache(): Set<string> {
+  if (typeof window === 'undefined') return syncedPuntiTokensMemory;
+  try {
+    const raw = window.localStorage.getItem(SYNCED_PUNTI_TOKENS_KEY);
+    if (!raw) return syncedPuntiTokensMemory;
+    const arr = JSON.parse(raw) as unknown;
+    if (Array.isArray(arr)) {
+      for (const item of arr) {
+        if (typeof item === 'string' && item.trim()) {
+          syncedPuntiTokensMemory.add(item.trim().toLowerCase());
+        }
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return syncedPuntiTokensMemory;
+}
+
+function markTokenSyncedLocally(token: string): void {
+  const normalized = token.trim().toLowerCase();
+  syncedPuntiTokensMemory.add(normalized);
+  if (typeof window === 'undefined') return;
+  try {
+    const recent = Array.from(syncedPuntiTokensMemory).slice(-400);
+    window.localStorage.setItem(SYNCED_PUNTI_TOKENS_KEY, JSON.stringify(recent));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+async function performClientDirectQrTokenInsert(
+  cleanToken: string,
+  points: number,
+  email: string,
+  password: string
+): Promise<SyncQrTokenResult> {
+  if (!isSupabasePuntiConfigured) {
+    return {
+      ok: false,
+      token: cleanToken,
+      error: 'Client supabasePunti non configurato.',
+    };
+  }
+
+  try {
+    const { data: sessionData } = await supabasePunti.auth.getSession();
+    const currentEmail = sessionData.session?.user?.email?.toLowerCase();
+    if (!sessionData.session || currentEmail !== email.toLowerCase()) {
+      const { error: signInErr } = await supabasePunti.auth.signInWithPassword({
+        email,
+        password,
+      });
+      if (signInErr) {
+        return {
+          ok: false,
+          token: cleanToken,
+          error: `Login supabasePunti non riuscito: ${signInErr.message}`,
+        };
+      }
+    }
+
+    const { error: insertErr } = await supabasePunti.from('qr_tokens').insert({
+      token: cleanToken,
+      punti: points,
+      usato: false,
+    });
+
+    if (!insertErr) {
+      markTokenSyncedLocally(cleanToken);
+      return { ok: true, token: cleanToken };
+    }
+
+    if (insertErr.code === '23505') {
+      markTokenSyncedLocally(cleanToken);
+      return { ok: true, token: cleanToken, alreadySynced: true };
+    }
+
+    return {
+      ok: false,
+      token: cleanToken,
+      rlsDenied: insertErr.code === '42501',
+      error: insertErr.message,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      token: cleanToken,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Errore inserimento su qr_tokens (supabasePunti).',
+    };
+  }
+}
+
+export async function syncQrTokenToSupabasePunti(
+  params: SyncQrTokenParams
+): Promise<SyncQrTokenResult> {
+  const cleanToken = (params.token || '').trim().toLowerCase();
+  const roundedTotal = roundCurrency(params.totalEur);
+  const resolvedPoints = Math.max(
+    1,
+    Math.round(params.points || calculateLoyaltyPoints(roundedTotal))
+  );
+
+  if (
+    !UUID_V4_REGEX.test(cleanToken) ||
+    !Number.isFinite(roundedTotal) ||
+    roundedTotal < LOYALTY_THRESHOLD_EUR
+  ) {
+    return {
+      ok: false,
+      token: cleanToken,
+      error: 'Token non UUID v4 o importo inferiore a 20 €.',
+    };
+  }
+
+  const cache = loadSyncedPuntiTokenCache();
+  if (cache.has(cleanToken)) {
+    return { ok: true, token: cleanToken, alreadySynced: true };
+  }
+
+  const existingPromise = inFlightPuntiSyncs.get(cleanToken);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const task = (async (): Promise<SyncQrTokenResult> => {
+    const config = loadStoredLoyaltyQrConfig();
+    const email = (config.puntiEmail || DEFAULT_SUPABASE_PUNTI_EMAIL).trim();
+    const localPassword = (config.puntiPassword || '').trim();
+
+    if (typeof window !== 'undefined' && typeof fetch !== 'undefined') {
+      try {
+        const response = await fetch('/api/punti/qr-tokens', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            token: cleanToken,
+            punti: resolvedPoints,
+            totalEur: roundedTotal,
+            sourceType: params.sourceType,
+            docNumber: params.docNumber,
+            email,
+            ...(localPassword ? { password: localPassword } : {}),
+          }),
+          keepalive: true,
+        });
+
+        const contentType = response.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          const payload = (await response.json().catch(() => ({}))) as {
+            ok?: boolean;
+            alreadyExists?: boolean;
+            code?: string;
+            error?: string;
+          };
+          if (response.ok && payload.ok) {
+            markTokenSyncedLocally(cleanToken);
+            return {
+              ok: true,
+              token: cleanToken,
+              alreadySynced: Boolean(payload.alreadyExists),
+            };
+          }
+          if (payload.code !== 'NEEDS_PASSWORD') {
+            return {
+              ok: false,
+              token: cleanToken,
+              rlsDenied: payload.code === 'RLS_DENIED',
+              error:
+                payload.error ||
+                `Salvataggio su qr_tokens non riuscito (HTTP ${response.status}).`,
+            };
+          }
+        }
+      } catch {
+        // Fallback to direct supabasePunti call if local password was supplied in Settings
+      }
+    }
+
+    if (localPassword) {
+      return performClientDirectQrTokenInsert(
+        cleanToken,
+        resolvedPoints,
+        email,
+        localPassword
+      );
+    }
+
+    return {
+      ok: false,
+      token: cleanToken,
+      error:
+        'Password supabasePunti non configurata sul server o nelle Impostazioni.',
+    };
+  })().finally(() => {
+    inFlightPuntiSyncs.delete(cleanToken);
+  });
+
+  inFlightPuntiSyncs.set(cleanToken, task);
+  return task;
+}
+
+export interface TestSupabasePuntiResult {
+  ok: boolean;
+  authOk: boolean;
+  selectOk: boolean;
+  insertOk: boolean;
+  rlsDenied?: boolean;
+  email: string;
+  userId?: string;
+  message: string;
+}
+
+export async function testSupabasePuntiConnection(
+  email?: string,
+  password?: string
+): Promise<TestSupabasePuntiResult> {
+  const cleanEmail = (email || DEFAULT_SUPABASE_PUNTI_EMAIL).trim();
+  const cleanPassword = (password || '').trim();
+  try {
+    const res = await fetch('/api/punti/test-login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: cleanEmail,
+        ...(cleanPassword ? { password: cleanPassword } : {}),
+        testInsert: true,
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as Partial<TestSupabasePuntiResult>;
+    return {
+      ok: Boolean(data.ok),
+      authOk: Boolean(data.authOk),
+      selectOk: Boolean(data.selectOk),
+      insertOk: Boolean(data.insertOk),
+      rlsDenied: Boolean(data.rlsDenied),
+      email: data.email || cleanEmail,
+      userId: data.userId,
+      message:
+        data.message ||
+        (res.ok
+          ? 'Connessione a supabasePunti verificata.'
+          : 'Verifica supabasePunti non riuscita.'),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      authOk: false,
+      selectOk: false,
+      insertOk: false,
+      email: cleanEmail,
+      message:
+        err instanceof Error
+          ? err.message
+          : 'Impossibile contattare il server per verificare supabasePunti.',
+    };
+  }
 }
 
 export async function checkLoyaltyTokenVoidedInSupabase(

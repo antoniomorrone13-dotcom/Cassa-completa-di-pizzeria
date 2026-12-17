@@ -76,8 +76,11 @@ import { ManagerPanel } from './ManagerPanel';
 import { OrderBarcode } from './OrderBarcode';
 import { LoyaltyQrBlock } from './LoyaltyQrBlock';
 import {
+  LOYALTY_THRESHOLD_EUR,
+  calculateLoyaltyPoints,
   ensureLoyaltyTokenForAmount,
   generateLoyaltyToken,
+  syncQrTokenToSupabasePunti,
 } from '../services/loyaltyQrService';
 import {
   KitchenSubRegistries,
@@ -1047,6 +1050,15 @@ export function ListinoPizzeriaApp({
     void upsertOrderInSupabase(receipt).then((err) => {
       setOrdersSyncError(err);
     });
+    if (loyalty && loyalty.points > 0 && subtotal >= LOYALTY_THRESHOLD_EUR) {
+      void syncQrTokenToSupabasePunti({
+        token: loyalty.token,
+        points: loyalty.points,
+        totalEur: subtotal,
+        sourceType: 'comanda',
+        docNumber: `#${orderNumber}`,
+      });
+    }
     if (source !== 'qr') {
       dispatchOrderViaRawBt(receipt);
       if (onComandaClosedToCassa && !isStandalonePizzeriaApp) {
@@ -1272,6 +1284,21 @@ export function ListinoPizzeriaApp({
     void upsertOrderInSupabase(orderWithLoyalty).then((err) => {
       setOrdersSyncError(err);
     });
+    if (
+      orderWithLoyalty.status !== 'annullata' &&
+      orderWithLoyalty.loyaltyQrToken &&
+      orderWithLoyalty.total >= LOYALTY_THRESHOLD_EUR
+    ) {
+      void syncQrTokenToSupabasePunti({
+        token: orderWithLoyalty.loyaltyQrToken,
+        points:
+          orderWithLoyalty.loyaltyPoints ??
+          calculateLoyaltyPoints(orderWithLoyalty.total),
+        totalEur: orderWithLoyalty.total,
+        sourceType: 'comanda',
+        docNumber: `#${orderWithLoyalty.orderNumber}`,
+      });
+    }
   };
 
   const handleClearAllOrders = () => {
@@ -1318,6 +1345,20 @@ export function ListinoPizzeriaApp({
 
   const handleDownloadOrderThermalPng = async (order: OrderReceipt) => {
     try {
+      if (
+        order.status !== 'annullata' &&
+        order.loyaltyQrToken &&
+        order.total >= LOYALTY_THRESHOLD_EUR
+      ) {
+        void syncQrTokenToSupabasePunti({
+          token: order.loyaltyQrToken,
+          points:
+            order.loyaltyPoints ?? calculateLoyaltyPoints(order.total),
+          totalEur: order.total,
+          sourceType: 'comanda',
+          docNumber: `#${order.orderNumber}`,
+        });
+      }
       const payload = buildComandaPayloadFromOrderReceipt(order);
       const { dataUrl, fileName } = await renderComandaThermalPng(payload);
       const link = document.createElement('a');
@@ -1345,6 +1386,19 @@ export function ListinoPizzeriaApp({
   };
 
   const handlePrintHistoricalOrder = (order: OrderReceipt) => {
+    if (
+      order.status !== 'annullata' &&
+      order.loyaltyQrToken &&
+      order.total >= LOYALTY_THRESHOLD_EUR
+    ) {
+      void syncQrTokenToSupabasePunti({
+        token: order.loyaltyQrToken,
+        points: order.loyaltyPoints ?? calculateLoyaltyPoints(order.total),
+        totalEur: order.total,
+        sourceType: 'comanda',
+        docNumber: `#${order.orderNumber}`,
+      });
+    }
     flushSync(() => {
       setPrintTargetReceipt(order);
     });
