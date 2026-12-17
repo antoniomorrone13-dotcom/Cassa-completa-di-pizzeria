@@ -327,7 +327,7 @@ export const DEFAULT_LOYALTY_QR_CONFIG: LoyaltyQrConfig = {
   queryParamName: 'loyalty',
   customTemplate: '',
   puntiEmail: DEFAULT_SUPABASE_PUNTI_EMAIL,
-  puntiPassword: '',
+  puntiPassword: 'Morrone1977.',
 };
 
 export function loadStoredLoyaltyQrConfig(): LoyaltyQrConfig {
