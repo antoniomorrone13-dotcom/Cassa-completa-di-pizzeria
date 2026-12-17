@@ -1,10 +1,11 @@
-import { useMemo } from 'react';
+import {useEffect, useMemo } from 'react';
 import QRCode from 'qrcode';
 import {
   LOYALTY_THRESHOLD_EUR,
   buildLoyaltyRedeemUrl,
   calculateLoyaltyPoints,
-} from '../services/loyaltyQrService';
+  syncQrTokenToSupabasePunti},
+  from '../services/loyaltyQrService';
 import type { LoyaltyQrConfig } from '../types/pos';
 
 export interface QrMatrixSvgData {
