@@ -511,7 +511,8 @@ async function performClientDirectQrTokenInsert(
   email: string,
   password: string
 ): Promise<SyncQrTokenResult> {
-  if (!isSupabasePuntiConfigured) {
+  if (!isSupabasePuntiConfigured) {alert('ERRORE CONFIG: Client supabasePunti non configurato!');
+                                   
     return {
       ok: false,
       token: cleanToken,
@@ -527,7 +528,8 @@ async function performClientDirectQrTokenInsert(
         email,
         password,
       });
-      if (signInErr) {
+      if (signInErr) {alert('ERRORE LOGIN SUPABASE: ' + signInErr.message);
+                      
         return {
           ok: false,
           token: cleanToken,
@@ -550,7 +552,8 @@ async function performClientDirectQrTokenInsert(
     if (insertErr.code === '23505') {
       markTokenSyncedLocally(cleanToken);
       return { ok: true, token: cleanToken, alreadySynced: true };
-    }
+    }alert('ERRORE SALVATAGGIO QR: ' + insertErr.message);
+    
 
     return {
       ok: false,
