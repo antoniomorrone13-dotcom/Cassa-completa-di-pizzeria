@@ -1,0 +1,218 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+        (
+          request.auth.token.email == 'antoniomorrone13@gmail.com' ||
+          request.auth.token.email == 'AntonioMorrone13@gmail.com'
+        );
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTokenFormat(tokenId) {
+      return tokenId is string &&
+        tokenId.size() >= 10 &&
+        tokenId.size() <= 80 &&
+        tokenId.matches('^M1-[sc]-[0-9]+-[0-9]+-[a-z0-9]{8,24}$');
+    }
+
+    function isValidLoyaltyAccount(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'points',
+          'totalRedemptions',
+          'lastTokenId',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'points',
+          'totalRedemptions',
+          'lastTokenId',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.uid is string &&
+        data.uid == userId &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120)) &&
+        data.points is int &&
+        data.points >= 1 &&
+        data.points <= 100000 &&
+        data.totalRedemptions is int &&
+        data.totalRedemptions >= 1 &&
+        data.totalRedemptions <= 100000 &&
+        isValidTokenFormat(data.lastTokenId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLoyaltyClaim(data, tokenId) {
+      return data.keys().hasAll([
+          'tokenId',
+          'sourceType',
+          'docNumber',
+          'totalEur',
+          'points',
+          'redeemedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'tokenId',
+          'sourceType',
+          'docNumber',
+          'totalEur',
+          'points',
+          'redeemedAt'
+        ]) &&
+        isValidTokenFormat(data.tokenId) &&
+        data.tokenId == tokenId &&
+        data.sourceType in ['scontrino', 'comanda'] &&
+        data.docNumber is string &&
+        data.docNumber.size() >= 1 &&
+        data.docNumber.size() <= 40 &&
+        data.totalEur is number &&
+        data.totalEur > 20 &&
+        data.totalEur <= 25000 &&
+        data.points is int &&
+        data.points >= 1 &&
+        data.points <= 1250 &&
+        data.points * 20 <= data.totalEur &&
+        (data.points + 1) * 20 > data.totalEur &&
+        data.redeemedAt == request.time;
+    }
+
+    function isValidLoyaltyToken(data, tokenId) {
+      return data.keys().hasAll([
+          'tokenId',
+          'sourceType',
+          'docNumber',
+          'totalEur',
+          'points',
+          'status',
+          'redeemedBy',
+          'redeemedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'tokenId',
+          'sourceType',
+          'docNumber',
+          'totalEur',
+          'points',
+          'status',
+          'redeemedBy',
+          'redeemedAt'
+        ]) &&
+        isValidTokenFormat(data.tokenId) &&
+        data.tokenId == tokenId &&
+        data.sourceType in ['scontrino', 'comanda'] &&
+        data.docNumber is string &&
+        data.docNumber.size() >= 1 &&
+        data.docNumber.size() <= 40 &&
+        data.totalEur is number &&
+        data.totalEur > 20 &&
+        data.totalEur <= 25000 &&
+        data.points is int &&
+        data.points >= 1 &&
+        data.points <= 1250 &&
+        data.points * 20 <= data.totalEur &&
+        (data.points + 1) * 20 > data.totalEur &&
+        data.status == 'redeemed' &&
+        data.redeemedBy is string &&
+        data.redeemedBy == request.auth.uid &&
+        data.redeemedAt == request.time;
+    }
+
+    // ===============================================================
+    // Collections
+    // ===============================================================
+
+    // Customer private loyalty balances (owner-only reads; updates locked to atomic token redemption)
+    match /loyalty_accounts/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isOwner(userId) &&
+        isValidLoyaltyAccount(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().totalRedemptions == 1 &&
+        !exists(/databases/$(database)/documents/loyalty_tokens/$(incoming().lastTokenId)) &&
+        existsAfter(/databases/$(database)/documents/loyalty_tokens/$(incoming().lastTokenId)) &&
+        getAfter(/databases/$(database)/documents/loyalty_tokens/$(incoming().lastTokenId)).data.redeemedBy == userId &&
+        incoming().points == getAfter(/databases/$(database)/documents/loyalty_tokens/$(incoming().lastTokenId)).data.points;
+
+      allow update: if isOwner(userId) &&
+        isValidLoyaltyAccount(incoming(), userId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'points',
+          'totalRedemptions',
+          'lastTokenId',
+          'updatedAt',
+          'displayName',
+          'email'
+        ]) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().totalRedemptions == existing().totalRedemptions + 1 &&
+        !exists(/databases/$(database)/documents/loyalty_tokens/$(incoming().lastTokenId)) &&
+        existsAfter(/databases/$(database)/documents/loyalty_tokens/$(incoming().lastTokenId)) &&
+        getAfter(/databases/$(database)/documents/loyalty_tokens/$(incoming().lastTokenId)).data.redeemedBy == userId &&
+        incoming().points == existing().points + getAfter(/databases/$(database)/documents/loyalty_tokens/$(incoming().lastTokenId)).data.points;
+
+      allow delete: if false;
+
+      // Customer's personal history of redeemed vouchers
+      match /claims/{tokenId} {
+        allow get, list: if isOwner(userId) || isAdmin();
+
+        allow create: if isOwner(userId) &&
+          isValidLoyaltyClaim(incoming(), tokenId) &&
+          !exists(/databases/$(database)/documents/loyalty_tokens/$(tokenId)) &&
+          existsAfter(/databases/$(database)/documents/loyalty_tokens/$(tokenId));
+
+        allow update, delete: if false;
+      }
+    }
+
+    // Global single-use loyalty QR ledger: strictly create-once, immutable forever
+    match /loyalty_tokens/{tokenId} {
+      allow get: if isSignedIn() && isValidTokenFormat(tokenId);
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+        isValidLoyaltyToken(incoming(), tokenId) &&
+        existsAfter(/databases/$(database)/documents/loyalty_accounts/$(request.auth.uid)) &&
+        getAfter(/databases/$(database)/documents/loyalty_accounts/$(request.auth.uid)).data.lastTokenId == tokenId;
+
+      allow update, delete: if false;
+    }
+
+    // Default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

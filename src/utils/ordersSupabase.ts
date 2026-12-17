@@ -156,6 +156,12 @@ export function parseOrderRow(row: SupabaseOrderRow | null | undefined): OrderRe
   if (!candidateObj) {
     return null;
   }
+  if (
+    typeof candidateObj.__recordType === 'string' &&
+    candidateObj.__recordType !== 'order'
+  ) {
+    return null;
+  }
 
   const candidate = candidateObj as Partial<OrderReceipt>;
   const dataId =

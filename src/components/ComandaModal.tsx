@@ -16,6 +16,12 @@ import {
   roundCurrency,
 } from '../utils/posCalculations';
 import { OrderBarcode, getOrderBarcodeValue } from './OrderBarcode';
+import { LoyaltyQrBlock } from './LoyaltyQrBlock';
+import {
+  buildLoyaltyRedeemUrl,
+  calculateLoyaltyPoints,
+  ensureLoyaltyTokenForAmount,
+} from '../services/loyaltyQrService';
 
 interface ComandaModalProps {
   isOpen: boolean;
@@ -31,6 +37,7 @@ interface ComandaModalProps {
   customerName?: string;
   totalAmount?: number;
   subtotalAmount?: number;
+  loyaltyQrToken?: string;
   initialFeedback?: {
     ok: boolean;
     text: string;
@@ -54,6 +61,7 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
   customerName,
   totalAmount,
   subtotalAmount,
+  loyaltyQrToken,
   initialFeedback = null,
   autoSystemPrint = false,
   onClose,
@@ -178,6 +186,12 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
     resolvedSubtotalAmount
   );
 
+  const ensuredLoyalty = ensureLoyaltyTokenForAmount(
+    loyaltyQrToken,
+    'comanda',
+    resolvedTotalAmount
+  );
+
   const comandaPayload: ComandaPrintPayload = {
     items,
     progressiveNumber: nextProgressiveNumber,
@@ -191,6 +205,8 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
     totalAmount: resolvedTotalAmount,
     subtotalAmount: resolvedSubtotalAmount,
     barcodeValue: resolvedBarcodeValue,
+    loyaltyQrToken: ensuredLoyalty.token,
+    loyaltyPoints: ensuredLoyalty.points,
   };
 
   const hasDedicatedPrinter = Boolean(comandaPrinter?.enabled);
@@ -268,6 +284,12 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
           `Totale righe: ${items.length}`,
           `TOTALE: ${formatCurrency(resolvedTotalAmount)}`,
           `Codice: ${resolvedBarcodeValue}`,
+          ...(ensuredLoyalty.token && ensuredLoyalty.points > 0
+            ? [
+                `RACCOLTA PUNTI: +${calculateLoyaltyPoints(resolvedTotalAmount)} pt (1 pt / 20€)`,
+                `QR Punti (uso singolo): ${buildLoyaltyRedeemUrl(ensuredLoyalty.token)}`,
+              ]
+            : []),
         ];
         await navigator.share({
           title: `Comanda #${resolvedOrderNumber}`,
@@ -607,12 +629,18 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
               </div>
             </div>
 
-            <div className="mt-4 pt-3 border-t border-dashed border-stone-300 flex justify-center">
+            <div className="mt-4 pt-3 border-t border-dashed border-stone-300 flex flex-col items-center">
               <OrderBarcode
                 orderNumber={resolvedOrderNumber}
                 total={resolvedTotalAmount}
                 subtotal={resolvedSubtotalAmount}
                 compact
+              />
+              <LoyaltyQrBlock
+                token={ensuredLoyalty.token}
+                totalAmount={resolvedTotalAmount}
+                compact
+                thermalPrint
               />
             </div>
           </div>

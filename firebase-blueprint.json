@@ -1,0 +1,194 @@
+{
+  "entities": {
+    "LoyaltyAccount": {
+      "title": "LoyaltyAccount",
+      "description": "Personal customer loyalty points balance and summary",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160,
+          "description": "Verified Google email of the customer"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Customer display name"
+        },
+        "points": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000,
+          "description": "Total accumulated loyalty points (1 point per 20 EUR spent above 20 EUR)"
+        },
+        "totalRedemptions": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000,
+          "description": "Total number of single-use QR vouchers redeemed"
+        },
+        "lastTokenId": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 80,
+          "pattern": "^M1-[sc]-[0-9]+-[0-9]+-[a-z0-9]{8,24}$",
+          "description": "Most recently redeemed single-use loyalty token ID"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Account creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last points update timestamp"
+        }
+      },
+      "required": [
+        "uid",
+        "points",
+        "totalRedemptions",
+        "lastTokenId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LoyaltyClaim": {
+      "title": "LoyaltyClaim",
+      "description": "User-scoped history record of a redeemed single-use loyalty QR voucher",
+      "type": "object",
+      "properties": {
+        "tokenId": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 80,
+          "pattern": "^M1-[sc]-[0-9]+-[0-9]+-[a-z0-9]{8,24}$",
+          "description": "Unique single-use QR token identifier"
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["scontrino", "comanda"],
+          "description": "Origin document type (receipt or kitchen order)"
+        },
+        "docNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Human-readable receipt or order number"
+        },
+        "totalEur": {
+          "type": "number",
+          "exclusiveMinimum": 20,
+          "maximum": 25000,
+          "description": "Total EUR amount on the receipt/comanda (> 20)"
+        },
+        "points": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1250,
+          "description": "Points credited (floor(totalEur / 20))"
+        },
+        "redeemedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when the QR code was redeemed"
+        }
+      },
+      "required": [
+        "tokenId",
+        "sourceType",
+        "docNumber",
+        "totalEur",
+        "points",
+        "redeemedAt"
+      ]
+    },
+    "LoyaltyToken": {
+      "title": "LoyaltyToken",
+      "description": "Immutable single-use QR redemption ledger preventing reuse across all users",
+      "type": "object",
+      "properties": {
+        "tokenId": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 80,
+          "pattern": "^M1-[sc]-[0-9]+-[0-9]+-[a-z0-9]{8,24}$",
+          "description": "Unique single-use QR token identifier"
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["scontrino", "comanda"],
+          "description": "Origin document type"
+        },
+        "docNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Human-readable receipt or order number"
+        },
+        "totalEur": {
+          "type": "number",
+          "exclusiveMinimum": 20,
+          "maximum": 25000,
+          "description": "Total EUR amount on the receipt/comanda (> 20)"
+        },
+        "points": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1250,
+          "description": "Points assigned for this voucher"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["redeemed"],
+          "description": "Terminal single-use state"
+        },
+        "redeemedBy": {
+          "type": "string",
+          "description": "UID of the customer who redeemed this QR voucher"
+        },
+        "redeemedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of redemption"
+        }
+      },
+      "required": [
+        "tokenId",
+        "sourceType",
+        "docNumber",
+        "totalEur",
+        "points",
+        "status",
+        "redeemedBy",
+        "redeemedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/loyalty_accounts/{userId}": {
+      "schema": {
+        "$ref": "#/entities/LoyaltyAccount"
+      },
+      "description": "Private customer loyalty balance documents keyed by Firebase Auth UID"
+    },
+    "/loyalty_accounts/{userId}/claims/{tokenId}": {
+      "schema": {
+        "$ref": "#/entities/LoyaltyClaim"
+      },
+      "description": "Private redemption history subcollection for a customer"
+    },
+    "/loyalty_tokens/{tokenId}": {
+      "schema": {
+        "$ref": "#/entities/LoyaltyToken"
+      },
+      "description": "Global immutable single-use QR lock ledger keyed by tokenId"
+    }
+  }
+}

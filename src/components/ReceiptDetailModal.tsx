@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Ban, CheckCircle2, Loader2, Printer, Send, X, XCircle } from 'lucide-react';
 import { Receipt, StoreSettings } from '../types/pos';
 import { sendReceiptToRt } from '../services/hardwareBridge';
+import { LoyaltyQrBlock } from './LoyaltyQrBlock';
 import {
   calculateLineTotal,
   formatCurrency,
@@ -286,6 +287,13 @@ export const ReceiptDetailModal: React.FC<ReceiptDetailModalProps> = ({
                   </div>
                 ))}
               </div>
+            )}
+
+            {receipt.status !== 'voided' && (
+              <LoyaltyQrBlock
+                token={receipt.loyaltyQrToken}
+                totalAmount={receipt.totalGross}
+              />
             )}
 
             <p className="text-center font-sans text-[11px] text-stone-500 border-t border-dashed border-stone-300 pt-3">

@@ -1,8 +1,15 @@
 import JsBarcode from 'jsbarcode';
+import QRCode from 'qrcode';
 import {
   getOrderBarcodeDisplayText,
   getOrderBarcodeValue,
 } from '../components/OrderBarcode';
+import {
+  LOYALTY_THRESHOLD_EUR,
+  buildLoyaltyRedeemUrl,
+  calculateLoyaltyPoints,
+  ensureLoyaltyTokenForAmount,
+} from './loyaltyQrService';
 import {
   DEFAULT_HARDWARE_CONNECTIONS,
   DEFAULT_STORE_SETTINGS,
@@ -38,6 +45,8 @@ export interface ComandaPrintPayload {
   totalAmount?: number;
   subtotalAmount?: number;
   barcodeValue?: string;
+  loyaltyQrToken?: string;
+  loyaltyPoints?: number;
 }
 
 function resolveComandaMeta(payload: ComandaPrintPayload) {
@@ -88,6 +97,18 @@ function resolveComandaMeta(payload: ComandaPrintPayload) {
     resolvedSubtotalAmount
   );
 
+  const loyaltyPoints =
+    payload.loyaltyQrToken && resolvedTotalAmount > LOYALTY_THRESHOLD_EUR
+      ? payload.loyaltyPoints || calculateLoyaltyPoints(resolvedTotalAmount)
+      : 0;
+  const loyaltyQrToken =
+    loyaltyPoints > 0 && payload.loyaltyQrToken
+      ? payload.loyaltyQrToken
+      : undefined;
+  const loyaltyUrl = loyaltyQrToken
+    ? buildLoyaltyRedeemUrl(loyaltyQrToken)
+    : undefined;
+
   return {
     orderLabel,
     serviceLabel,
@@ -97,6 +118,9 @@ function resolveComandaMeta(payload: ComandaPrintPayload) {
     resolvedSubtotalAmount,
     barcodeValue,
     barcodeDisplay,
+    loyaltyQrToken,
+    loyaltyPoints,
+    loyaltyUrl,
   };
 }
 
@@ -203,6 +227,47 @@ function escapeXml(value: string): string {
     .replace(/'/g, '&apos;');
 }
 
+function resolveReceiptLoyaltyInfo(receipt: Receipt): {
+  token: string;
+  points: number;
+  url: string;
+} | null {
+  if (
+    receipt.status === 'voided' ||
+    !receipt.loyaltyQrToken ||
+    receipt.totalGross <= LOYALTY_THRESHOLD_EUR
+  ) {
+    return null;
+  }
+  const points = receipt.loyaltyPoints || calculateLoyaltyPoints(receipt.totalGross);
+  if (points < 1) return null;
+  return {
+    token: receipt.loyaltyQrToken,
+    points,
+    url: buildLoyaltyRedeemUrl(receipt.loyaltyQrToken),
+  };
+}
+
+function appendEscPosQrCode(chunks: number[], qrText: string): void {
+  const bytes = Array.from(new TextEncoder().encode(qrText));
+  if (bytes.length === 0 || bytes.length > 7000) return;
+  const storeLen = bytes.length + 3;
+  const pL = storeLen & 0xff;
+  const pH = (storeLen >> 8) & 0xff;
+  // Center align
+  chunks.push(0x1b, 0x61, 0x01);
+  // Model 2
+  chunks.push(0x1d, 0x28, 0x6b, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00);
+  // Module size 6
+  chunks.push(0x1d, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x43, 0x06);
+  // Error correction M (49)
+  chunks.push(0x1d, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x45, 0x31);
+  // Store symbol data
+  chunks.push(0x1d, 0x28, 0x6b, pL, pH, 0x31, 0x50, 0x30, ...bytes);
+  // Print symbol
+  chunks.push(0x1d, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x51, 0x30);
+}
+
 function buildEpsonEposXml(
   receipt: Receipt,
   storeSettings: StoreSettings,
@@ -263,6 +328,23 @@ function buildEpsonEposXml(
   }
   if (storeSettings.receiptFooter) {
     lines.push(`<text align="center">&#10;${escapeXml(storeSettings.receiptFooter)}&#10;</text>`);
+  }
+  const loyaltyInfo = resolveReceiptLoyaltyInfo(receipt);
+  if (loyaltyInfo) {
+    lines.push(`<text align="center">--------------------------------&#10;</text>`);
+    lines.push(
+      `<text em="true">RACCOLTA PUNTI: +${loyaltyInfo.points} ${
+        loyaltyInfo.points === 1 ? 'PUNTO' : 'PUNTI'
+      }&#10;</text>`
+    );
+    lines.push(
+      `<symbol type="qrcode_model_2" level="level_m" width="5">${escapeXml(
+        loyaltyInfo.url
+      )}</symbol>`
+    );
+    lines.push(
+      `<text em="false">1 punto ogni 20 EUR - QR valido 1 volta&#10;</text>`
+    );
   }
   lines.push(`<feed line="3"/>`);
   lines.push(`<cut type="feed"/>`);
@@ -357,6 +439,22 @@ function buildEscPosReceiptBytes(
     pushText(`\n${storeSettings.receiptFooter}\n`);
   }
 
+  const loyaltyInfo = resolveReceiptLoyaltyInfo(receipt);
+  if (loyaltyInfo) {
+    pushBytes(0x1b, 0x61, 0x01);
+    pushText('--------------------------------\n');
+    pushBytes(0x1b, 0x45, 0x01);
+    pushText(
+      `RACCOLTA PUNTI: +${loyaltyInfo.points} ${
+        loyaltyInfo.points === 1 ? 'PUNTO' : 'PUNTI'
+      }\n`
+    );
+    pushBytes(0x1b, 0x45, 0x00);
+    appendEscPosQrCode(chunks, loyaltyInfo.url);
+    pushText('\n1 punto ogni 20 EUR - QR valido 1 volta\n');
+    pushText(`${loyaltyInfo.token}\n`);
+  }
+
   pushText('\n\n\n');
   // GS V 66 0 (partial cut)
   pushBytes(0x1d, 0x56, 0x42, 0x00);
@@ -411,6 +509,7 @@ function buildRtJsonPayload(
       cashReceived: receipt.cashReceived ?? null,
       changeGiven: receipt.changeGiven ?? null,
     },
+    loyalty: resolveReceiptLoyaltyInfo(receipt),
     openCashDrawer: openCashDrawer && !isVoided && receipt.paymentMethod === 'Contanti',
   };
 }
@@ -1195,6 +1294,22 @@ function buildEpsonComandaXml(
       meta.barcodeValue
     )}</barcode>`
   );
+  if (meta.loyaltyQrToken && meta.loyaltyUrl && meta.loyaltyPoints > 0) {
+    lines.push(`<text>--------------------------------&#10;</text>`);
+    lines.push(
+      `<text em="true">RACCOLTA PUNTI: +${meta.loyaltyPoints} ${
+        meta.loyaltyPoints === 1 ? 'PUNTO' : 'PUNTI'
+      }&#10;</text>`
+    );
+    lines.push(
+      `<symbol type="qrcode_model_2" level="level_m" width="5">${escapeXml(
+        meta.loyaltyUrl
+      )}</symbol>`
+    );
+    lines.push(
+      `<text em="false">1 punto ogni 20 EUR - QR valido 1 volta&#10;</text>`
+    );
+  }
   lines.push(`<text>&#10;</text>`);
   lines.push(`<feed line="3"/>`);
   if (autoCut) {
@@ -1374,6 +1489,20 @@ function buildEscPosComandaBytes(
     pushBytes(0x1d, 0x6b, 0x49, barcodeBytes.length + 2, 0x7b, 0x42, ...barcodeBytes);
     pushText('\n');
   }
+  if (meta.loyaltyQrToken && meta.loyaltyUrl && meta.loyaltyPoints > 0) {
+    pushBytes(0x1b, 0x61, 0x01);
+    pushText(separator);
+    pushBytes(0x1b, 0x45, 0x01);
+    pushText(
+      `RACCOLTA PUNTI: +${meta.loyaltyPoints} ${
+        meta.loyaltyPoints === 1 ? 'PUNTO' : 'PUNTI'
+      }\n`
+    );
+    pushBytes(0x1b, 0x45, 0x00);
+    appendEscPosQrCode(chunks, meta.loyaltyUrl);
+    pushText('\n1 punto ogni 20 EUR - QR valido 1 volta\n');
+    pushText(`${meta.loyaltyQrToken}\n`);
+  }
   pushText('\n\n');
 
   if (autoCut) {
@@ -1408,6 +1537,9 @@ function buildCustomP3lJsonBody(
     pickupLabel: meta.pickupLabel,
     customerName: meta.customerName || undefined,
     barcodeValue: meta.barcodeValue,
+    loyaltyQrToken: meta.loyaltyQrToken,
+    loyaltyPoints: meta.loyaltyPoints || undefined,
+    loyaltyUrl: meta.loyaltyUrl,
     timestamp: new Date().toISOString(),
     storeName: payload.storeSettings.storeName,
     autoCut: config.autoCut,
@@ -2265,6 +2397,12 @@ export function buildComandaPayloadFromOrderReceipt(
   const progressiveNumber =
     Number.isFinite(parsedNum) && parsedNum > 0 ? parsedNum : 1;
 
+  const ensuredLoyalty = ensureLoyaltyTokenForAmount(
+    order.status === 'annullata' ? undefined : order.loyaltyQrToken,
+    'comanda',
+    order.total
+  );
+
   return {
     items: mappedItems,
     progressiveNumber,
@@ -2282,6 +2420,8 @@ export function buildComandaPayloadFromOrderReceipt(
       order.total,
       order.subtotal
     ),
+    loyaltyQrToken: order.status === 'annullata' ? undefined : ensuredLoyalty.token,
+    loyaltyPoints: order.status === 'annullata' ? undefined : ensuredLoyalty.points,
   };
 }
 
@@ -2604,6 +2744,9 @@ export async function sendComandaToPrinter(
             pickupLabel: meta.pickupLabel,
             customerName: meta.customerName || undefined,
             barcodeValue: meta.barcodeValue,
+            loyaltyQrToken: meta.loyaltyQrToken,
+            loyaltyPoints: meta.loyaltyPoints || undefined,
+            loyaltyUrl: meta.loyaltyUrl,
             timestamp: new Date().toISOString(),
             storeName: payload.storeSettings.storeName,
             autoCut: config.autoCut,
@@ -2720,8 +2863,24 @@ export async function renderComandaThermalPng(
     barcodeCanvas = null;
   }
 
+  let loyaltyQrCanvas: HTMLCanvasElement | null = null;
+  if (meta.loyaltyQrToken && meta.loyaltyUrl && meta.loyaltyPoints > 0) {
+    try {
+      const qrCanvas = document.createElement('canvas');
+      await QRCode.toCanvas(qrCanvas, meta.loyaltyUrl, {
+        width: 240,
+        margin: 2,
+        errorCorrectionLevel: 'M',
+        color: { dark: '#000000', light: '#ffffff' },
+      });
+      loyaltyQrCanvas = qrCanvas;
+    } catch {
+      loyaltyQrCanvas = null;
+    }
+  }
+
   interface DrawOp {
-    kind: 'text' | 'dash' | 'note' | 'barcode';
+    kind: 'text' | 'dash' | 'note' | 'barcode' | 'qrcode';
     text?: string;
     rightText?: string;
     font?: string;
@@ -2900,6 +3059,42 @@ export async function renderComandaThermalPng(
     y += 42;
   }
 
+  if (loyaltyQrCanvas && meta.loyaltyQrToken && meta.loyaltyPoints > 0) {
+    ops.push({ kind: 'dash', y, lineHeight: 22 });
+    y += 24;
+    ops.push({
+      kind: 'text',
+      text: `RACCOLTA PUNTI · +${meta.loyaltyPoints} ${
+        meta.loyaltyPoints === 1 ? 'PUNTO' : 'PUNTI'
+      }`,
+      font: '800 22px sans-serif',
+      align: 'center',
+      y,
+      lineHeight: 28,
+    });
+    y += 30;
+    ops.push({ kind: 'qrcode', y, lineHeight: loyaltyQrCanvas.height });
+    y += loyaltyQrCanvas.height + 10;
+    ops.push({
+      kind: 'text',
+      text: '1 punto ogni 20€ spesi · QR valido 1 sola volta',
+      font: '600 18px sans-serif',
+      align: 'center',
+      y,
+      lineHeight: 24,
+    });
+    y += 26;
+    ops.push({
+      kind: 'text',
+      text: meta.loyaltyQrToken,
+      font: '500 16px monospace',
+      align: 'center',
+      y,
+      lineHeight: 24,
+    });
+    y += 32;
+  }
+
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = y;
@@ -2933,6 +3128,12 @@ export async function renderComandaThermalPng(
       const targetHeight = Math.round(barcodeCanvas.height * scale);
       const drawX = Math.round((width - targetWidth) / 2);
       ctx.drawImage(barcodeCanvas, drawX, op.y, targetWidth, targetHeight);
+      continue;
+    }
+
+    if (op.kind === 'qrcode' && loyaltyQrCanvas) {
+      const drawX = Math.round((width - loyaltyQrCanvas.width) / 2);
+      ctx.drawImage(loyaltyQrCanvas, drawX, op.y);
       continue;
     }
 

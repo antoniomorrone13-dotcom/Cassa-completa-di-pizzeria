@@ -69,6 +69,12 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
     22: 1000,
   },
   connections: DEFAULT_HARDWARE_CONNECTIONS,
+  loyaltyQr: {
+    mode: 'external-url',
+    externalAppUrl: '',
+    queryParamName: 'loyalty',
+    customTemplate: '',
+  },
 };
 
 function roundCatalogPrice(value: number): number {

@@ -72,6 +72,8 @@ export interface Receipt {
   documentType?: ReceiptDocumentType;
   fatturaCollegataId?: string;
   numeroFattura?: string;
+  loyaltyQrToken?: string;
+  loyaltyPoints?: number;
   status: 'completed' | 'voided';
   voidedAt?: string;
 }
@@ -197,6 +199,19 @@ export interface EpsonFiscalSettings {
   customQ3x: CustomQ3xRtSettings;
 }
 
+export type LoyaltyQrTargetMode =
+  | 'external-url'
+  | 'custom-template'
+  | 'token-only'
+  | 'json';
+
+export interface LoyaltyQrConfig {
+  mode: LoyaltyQrTargetMode;
+  externalAppUrl: string;
+  queryParamName?: string;
+  customTemplate?: string;
+}
+
 export interface StoreSettings {
   storeName: string;
   address: string;
@@ -206,6 +221,7 @@ export interface StoreSettings {
   vatMode: VatMode;
   ventilationPurchases: VentilationPurchases;
   connections?: HardwareConnections;
+  loyaltyQr?: LoyaltyQrConfig;
 }
 
 export type CashSessionStatus = 'aperta' | 'chiusa';
@@ -274,6 +290,8 @@ export interface LoadedComanda {
   pickupTime?: string;
   total: number;
   items: SupabaseComandaItem[];
+  loyaltyQrToken?: string;
+  loyaltyPoints?: number;
 }
 
 export type ZClosureAdEStatus = 'inviata' | 'non_inviata';

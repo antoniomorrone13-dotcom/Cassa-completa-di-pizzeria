@@ -29,6 +29,7 @@ import {
   formatCurrency,
   formatWeightOrQty,
 } from '../utils/posCalculations';
+import { LoyaltyQrBlock } from './LoyaltyQrBlock';
 
 interface EpsonSimulationModalProps {
   isOpen: boolean;
@@ -247,6 +248,11 @@ export const EpsonSimulationModal: React.FC<EpsonSimulationModalProps> = ({
                   </div>
                 )}
             </div>
+
+            <LoyaltyQrBlock
+              token={receipt.loyaltyQrToken}
+              totalAmount={receipt.totalGross}
+            />
 
             <p className="text-center font-sans text-[11px] text-stone-500 border-t border-dashed border-stone-300 mt-3 pt-2.5">
               {storeSettings.receiptFooter || 'Grazie e arrivederci'}

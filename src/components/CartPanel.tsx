@@ -20,6 +20,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { CartItem, DeliveryMode, OrderReceipt } from '../types/pizzeria';
+import { LoyaltyQrBlock } from './LoyaltyQrBlock';
 import {
   BRAND_PHONE,
   ORDER_AUTO_COMPLETE_MINUTES,
@@ -696,13 +697,20 @@ export function CartPanel({
             <span className="font-mono tabular-nums">{formatEuro(latestReceipt.total)}</span>
           </div>
 
-          <div className="pt-2 flex justify-center">
+          <div className="pt-2 flex flex-col items-center">
             <OrderBarcode
               orderNumber={latestReceipt.orderNumber}
               total={latestReceipt.total}
               subtotal={latestReceipt.subtotal}
               compact
             />
+            {latestReceipt.status !== 'annullata' && (
+              <LoyaltyQrBlock
+                token={latestReceipt.loyaltyQrToken}
+                totalAmount={latestReceipt.total}
+                compact
+              />
+            )}
           </div>
         </div>
 

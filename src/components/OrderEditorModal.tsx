@@ -21,6 +21,7 @@ import {
   loadOrderEditorItemDraft,
   saveOrderEditorItemDraft,
 } from '../utils/orderDraftStorage';
+import { ensureLoyaltyTokenForAmount } from '../services/loyaltyQrService';
 
 interface OrderEditorModalProps {
   isOpen: boolean;
@@ -374,6 +375,11 @@ export function OrderEditorModal({
 
     const now = new Date();
     const cleanSubtotal = Math.round(computedTotal * 100) / 100;
+    const ensuredLoyalty =
+      status !== 'annullata'
+        ? ensureLoyaltyTokenForAmount(order?.loyaltyQrToken, 'comanda', cleanSubtotal)
+        : { token: undefined, points: 0 };
+
     const nextOrder: OrderReceipt = order
       ? {
           ...order,
@@ -394,6 +400,8 @@ export function OrderEditorModal({
           kitchenNotes: kitchenNotes.trim(),
           subtotal: cleanSubtotal,
           total: cleanSubtotal,
+          loyaltyQrToken: ensuredLoyalty.token,
+          loyaltyPoints: ensuredLoyalty.points > 0 ? ensuredLoyalty.points : undefined,
         }
       : {
           id: generateUuid(),
@@ -426,6 +434,8 @@ export function OrderEditorModal({
           customerAddress: '',
           subtotal: cleanSubtotal,
           total: cleanSubtotal,
+          loyaltyQrToken: ensuredLoyalty.token,
+          loyaltyPoints: ensuredLoyalty.points > 0 ? ensuredLoyalty.points : undefined,
         };
 
     clearAllOrderEditorItemDrafts();

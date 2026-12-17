@@ -7,6 +7,7 @@ import {
   formatSupabaseError,
   requireSupabaseClient,
 } from '../lib/supabase';
+import { calculateLoyaltyPoints, LOYALTY_TOKEN_REGEX } from './loyaltyQrService';
 import {
   MENU_CONFIG_ROW_ID,
   parseMenuConfigRow,
@@ -60,6 +61,8 @@ interface ReceiptLocalMeta {
   documentType?: 'scontrino' | 'fattura';
   fatturaCollegataId?: string;
   numeroFattura?: string;
+  loyaltyQrToken?: string;
+  loyaltyPoints?: number;
 }
 
 type CompactVatTuple = [VatRate, number, number, number, number?];
@@ -82,6 +85,7 @@ interface CompactReceiptMeta {
   cl?: string;
   dt?: 's' | 'f';
   nf?: string;
+  lq?: string;
   vb?: CompactVatTuple[];
   l?: CompactLineTuple[];
 }
@@ -273,6 +277,10 @@ function parseReceiptMetaFromNote(
       cl: typeof parsed.cl === 'string' && parsed.cl ? parsed.cl : undefined,
       dt: parsed.dt === 'f' ? 'f' : parsed.dt === 's' ? 's' : undefined,
       nf: typeof parsed.nf === 'string' && parsed.nf ? parsed.nf : undefined,
+      lq:
+        typeof parsed.lq === 'string' && LOYALTY_TOKEN_REGEX.test(parsed.lq)
+          ? parsed.lq
+          : undefined,
       vb: Array.isArray(parsed.vb) ? parsed.vb : undefined,
       l: Array.isArray(parsed.l) ? parsed.l : undefined,
     };
@@ -1020,6 +1028,9 @@ function buildCompactReceiptMeta(
       meta.nf = receipt.numeroFattura;
     }
   }
+  if (receipt.loyaltyQrToken && LOYALTY_TOKEN_REGEX.test(receipt.loyaltyQrToken)) {
+    meta.lq = receipt.loyaltyQrToken;
+  }
   if (includeDetails) {
     if (Array.isArray(receipt.vatBreakdown) && receipt.vatBreakdown.length > 0) {
       meta.vb = receipt.vatBreakdown.map((row) =>
@@ -1404,6 +1415,15 @@ export async function fetchMovementsAndReceiptsFromSupabase(
         computedProgressives.get(id) ||
         1;
 
+      const loyaltyQrToken =
+        totalGross > 20
+          ? supabaseMeta?.lq ?? localMeta?.loyaltyQrToken
+          : undefined;
+      const loyaltyPoints =
+        loyaltyQrToken && totalGross > 20
+          ? localMeta?.loyaltyPoints || calculateLoyaltyPoints(totalGross)
+          : undefined;
+
       const builtReceipt: Receipt = {
         id,
         progressiveNumber,
@@ -1425,6 +1445,8 @@ export async function fetchMovementsAndReceiptsFromSupabase(
             : localMeta?.documentType || 'scontrino',
         fatturaCollegataId: localMeta?.fatturaCollegataId,
         numeroFattura: supabaseMeta?.nf ?? localMeta?.numeroFattura,
+        loyaltyQrToken,
+        loyaltyPoints,
         status: voidedAt ? 'voided' : 'completed',
         voidedAt,
       };
@@ -1692,6 +1714,8 @@ export async function completeSaleInSupabase(
     documentType: alignedDraft.documentType,
     fatturaCollegataId: alignedDraft.fatturaCollegataId,
     numeroFattura: alignedDraft.numeroFattura,
+    loyaltyQrToken: alignedDraft.loyaltyQrToken,
+    loyaltyPoints: alignedDraft.loyaltyPoints,
   };
   saveMetaMap(RECEIPT_META_KEY, receiptMetaMap);
 
@@ -1879,6 +1903,8 @@ interface SupabaseOrderPayload {
   codice_barre?: string;
   codiceBarre?: string;
   codice?: string;
+  loyaltyQrToken?: string;
+  loyaltyPoints?: number;
   items?: SupabaseOrderItemPayload[];
 }
 
@@ -2254,6 +2280,15 @@ function mapOrderRowToLoadedComanda(
       typeof data.pickupTime === 'string' ? data.pickupTime.trim() : undefined,
     total: Number.isFinite(parsedTotal) ? roundCurrency(parsedTotal) : 0,
     items: mappedItems,
+    loyaltyQrToken:
+      typeof data.loyaltyQrToken === 'string' &&
+      LOYALTY_TOKEN_REGEX.test(data.loyaltyQrToken.trim())
+        ? data.loyaltyQrToken.trim()
+        : undefined,
+    loyaltyPoints:
+      typeof data.loyaltyPoints === 'number' && Number.isFinite(data.loyaltyPoints)
+        ? data.loyaltyPoints
+        : undefined,
   };
 }
 
@@ -2372,6 +2407,11 @@ export function convertOrderReceiptToLoadedComanda(
     pickupTime: order.pickupTime,
     total: roundCurrency(order.total ?? order.subtotal ?? 0),
     items: mappedItems,
+    loyaltyQrToken:
+      order.loyaltyQrToken && LOYALTY_TOKEN_REGEX.test(order.loyaltyQrToken.trim())
+        ? order.loyaltyQrToken.trim()
+        : undefined,
+    loyaltyPoints: order.loyaltyPoints,
   };
 }
 

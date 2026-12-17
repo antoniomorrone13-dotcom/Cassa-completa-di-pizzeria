@@ -10,6 +10,12 @@ import {
   getOrderBarcodeDisplayText,
   getOrderBarcodeValue,
 } from '../components/OrderBarcode';
+import { buildLoyaltyQrSvgMarkup } from '../components/LoyaltyQrBlock';
+import {
+  LOYALTY_THRESHOLD_EUR,
+  buildLoyaltyRedeemUrl,
+  calculateLoyaltyPoints,
+} from '../services/loyaltyQrService';
 
 export function formatReceiptPlainText(receipt: OrderReceipt): string {
   const lines: string[] = [
@@ -114,6 +120,19 @@ export function formatReceiptPlainText(receipt: OrderReceipt): string {
       effectiveBarcodeSubtotal
     )}`
   );
+  const loyaltyPoints =
+    receipt.status !== 'annullata' &&
+    receipt.loyaltyQrToken &&
+    receipt.total > LOYALTY_THRESHOLD_EUR
+      ? calculateLoyaltyPoints(receipt.total)
+      : 0;
+  if (loyaltyPoints > 0 && receipt.loyaltyQrToken) {
+    lines.push('--------------------------------');
+    lines.push(
+      `RACCOLTA PUNTI: +${loyaltyPoints} ${loyaltyPoints === 1 ? 'PUNTO' : 'PUNTI'} (1 pt / 20 EUR · uso singolo)`
+    );
+    lines.push(`QR Punti: ${buildLoyaltyRedeemUrl(receipt.loyaltyQrToken)}`);
+  }
   return lines.join('\n');
 }
 
@@ -166,6 +185,25 @@ export function buildPrintableReceiptHtml(receipt: OrderReceipt): string {
       `;
     })
     .join('');
+
+  const htmlLoyaltyPoints =
+    receipt.status !== 'annullata' &&
+    receipt.loyaltyQrToken &&
+    receipt.total > LOYALTY_THRESHOLD_EUR
+      ? calculateLoyaltyPoints(receipt.total)
+      : 0;
+  const loyaltySectionHtml =
+    htmlLoyaltyPoints > 0 && receipt.loyaltyQrToken
+      ? `<div class="divider"></div>
+  <div class="center" style="margin-top: 6px;">
+    <div style="font-size:11px;font-weight:bold;margin-bottom:4px;">RACCOLTA PUNTI &middot; +${htmlLoyaltyPoints} ${htmlLoyaltyPoints === 1 ? 'PUNTO' : 'PUNTI'}</div>
+    <div style="display:inline-block;padding:4px;border:1px solid #000;background:#fff;">
+      ${buildLoyaltyQrSvgMarkup(buildLoyaltyRedeemUrl(receipt.loyaltyQrToken), 132)}
+    </div>
+    <div style="font-size:10px;margin-top:4px;">1 punto ogni 20&euro; di spesa &middot; QR valido 1 sola volta</div>
+    <div style="font-size:9px;word-break:break-all;">${escapeHtml(receipt.loyaltyQrToken)}</div>
+  </div>`
+      : '';
 
   return `<!doctype html>
 <html lang="it">
@@ -287,6 +325,7 @@ export function buildPrintableReceiptHtml(receipt: OrderReceipt): string {
       )
     )}
   </div>
+  ${loyaltySectionHtml}
   <div class="btn-bar">
     <button onclick="window.print()" style="padding:8px 16px;font-size:13px;cursor:pointer;">Stampa Ricevuta</button>
   </div>

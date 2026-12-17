@@ -3,12 +3,14 @@ import {
   Cable,
   Check,
   ChefHat,
+  Copy,
   CreditCard,
   Download,
   Edit3,
   Percent,
   Plus,
   Printer,
+  QrCode,
   RotateCcw,
   Search,
   Store,
@@ -39,6 +41,8 @@ import {
   ComandaPrinterProtocol,
   EpsonFiscalSettings,
   HardwareConnections,
+  LoyaltyQrConfig,
+  LoyaltyQrTargetMode,
   PosProtocol,
   Product,
   RtProtocol,
@@ -49,6 +53,7 @@ import {
 } from '../types/pos';
 import { formatCurrency } from '../utils/posCalculations';
 import { EpsonFiscalSettingsPanel } from './EpsonFiscalSettingsPanel';
+import { LoyaltyQrBlock } from './LoyaltyQrBlock';
 import { loadEpsonFiscalSettings } from '../services/epsonFiscalService';
 import {
   DEFAULT_ARUBA_SDI_SETTINGS,
@@ -56,6 +61,11 @@ import {
   loadArubaSdiSettings,
   saveArubaSdiSettings,
 } from '../services/fatturaPaService';
+import {
+  DEFAULT_LOYALTY_QR_CONFIG,
+  buildLoyaltyRedeemUrl,
+  getLoyaltyPublicBaseUrl,
+} from '../services/loyaltyQrService';
 
 interface SettingsViewProps {
   products: Product[];
@@ -249,6 +259,53 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [connSavedFeedback, setConnSavedFeedback] = useState(false);
   const [connTestFeedback, setConnTestFeedback] = useState<string | null>(null);
   const [serialConnectedTick, setSerialConnectedTick] = useState(0);
+  const [loyaltyQrSavedFeedback, setLoyaltyQrSavedFeedback] = useState(false);
+  const [copiedApiSnippet, setCopiedApiSnippet] = useState<'verify' | 'redeem' | null>(
+    null
+  );
+
+  const loyaltyQrDraft: LoyaltyQrConfig = {
+    ...DEFAULT_LOYALTY_QR_CONFIG,
+    ...(storeDraft.loyaltyQr || {}),
+  };
+
+  const updateLoyaltyQrDraft = (
+    updater: (prev: LoyaltyQrConfig) => LoyaltyQrConfig
+  ) => {
+    setStoreDraft((prev) => ({
+      ...prev,
+      loyaltyQr: updater({
+        ...DEFAULT_LOYALTY_QR_CONFIG,
+        ...(prev.loyaltyQr || {}),
+      }),
+    }));
+  };
+
+  const handleSaveLoyaltyQrConfig = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned: LoyaltyQrConfig = {
+      mode: loyaltyQrDraft.mode,
+      externalAppUrl: (loyaltyQrDraft.externalAppUrl || '').trim(),
+      queryParamName: (loyaltyQrDraft.queryParamName || 'loyalty').trim() || 'loyalty',
+      customTemplate: (loyaltyQrDraft.customTemplate || '').trim(),
+    };
+    onUpdateStoreSettings({
+      ...storeSettings,
+      loyaltyQr: cleaned,
+    });
+    setLoyaltyQrSavedFeedback(true);
+    window.setTimeout(() => setLoyaltyQrSavedFeedback(false), 2000);
+  };
+
+  const handleCopyApiUrl = async (kind: 'verify' | 'redeem', text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedApiSnippet(kind);
+      window.setTimeout(() => setCopiedApiSnippet(null), 2000);
+    } catch {
+      // ignore clipboard errors inside restricted iframes
+    }
+  };
 
   const connectionsDraft: HardwareConnections = {
     rt: {
@@ -1783,6 +1840,236 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </>
                 ) : (
                   <span>Salva Connessioni e Stampanti</span>
+                )}
+              </button>
+            </form>
+          </div>
+
+          {/* QR Code Punti per App Esterna */}
+          <div className="bg-white rounded-2xl border border-stone-200 overflow-hidden">
+            <div className="px-5 py-4 border-b border-stone-200 flex items-center gap-3">
+              <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center">
+                <QrCode className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-stone-900">
+                  QR Code Raccolta Punti (App Esterna)
+                </h2>
+                <p className="text-xs text-stone-500">
+                  Oltre 20 € stampa su scontrini e comande (1 punto ogni 20 €, uso singolo)
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleSaveLoyaltyQrConfig} className="p-5 space-y-4">
+              <div>
+                <label
+                  htmlFor="loyalty-qr-mode-select"
+                  className="block text-xs font-semibold text-stone-600 mb-1.5"
+                >
+                  Formato contenuto QR Code stampato
+                </label>
+                <select
+                  id="loyalty-qr-mode-select"
+                  value={loyaltyQrDraft.mode}
+                  onChange={(e) =>
+                    updateLoyaltyQrDraft((prev) => ({
+                      ...prev,
+                      mode: e.target.value as LoyaltyQrTargetMode,
+                    }))
+                  }
+                  className="w-full h-11 px-3.5 rounded-xl border border-stone-300 bg-white text-xs sm:text-sm font-semibold text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
+                >
+                  <option value="external-url">
+                    Link App Esterna (es. https://tua-app.it/?loyalty=TOKEN)
+                  </option>
+                  <option value="custom-template">
+                    Template URL / Deep Link Personalizzato
+                  </option>
+                  <option value="token-only">
+                    Solo Codice Token Single-Use (per scanner in-app)
+                  </option>
+                  <option value="json">
+                    Payload JSON completo (token, punti, totale, singleUse)
+                  </option>
+                </select>
+              </div>
+
+              {loyaltyQrDraft.mode === 'external-url' && (
+                <div className="space-y-3">
+                  <div>
+                    <label
+                      htmlFor="loyalty-external-url-input"
+                      className="block text-xs font-semibold text-stone-600 mb-1"
+                    >
+                      URL App Esterna (oppure schema deep-link app)
+                    </label>
+                    <input
+                      id="loyalty-external-url-input"
+                      type="text"
+                      value={loyaltyQrDraft.externalAppUrl}
+                      onChange={(e) =>
+                        updateLoyaltyQrDraft((prev) => ({
+                          ...prev,
+                          externalAppUrl: e.target.value,
+                        }))
+                      }
+                      placeholder="https://mia-app-esterna.it/punti"
+                      className="w-full h-11 px-3.5 rounded-xl border border-stone-300 font-mono-num text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="loyalty-query-param-input"
+                      className="block text-xs font-semibold text-stone-600 mb-1"
+                    >
+                      Nome parametro URL (predefinito: loyalty)
+                    </label>
+                    <input
+                      id="loyalty-query-param-input"
+                      type="text"
+                      value={loyaltyQrDraft.queryParamName ?? 'loyalty'}
+                      onChange={(e) =>
+                        updateLoyaltyQrDraft((prev) => ({
+                          ...prev,
+                          queryParamName: e.target.value,
+                        }))
+                      }
+                      placeholder="loyalty"
+                      className="w-full h-10 px-3.5 rounded-xl border border-stone-300 font-mono-num text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {loyaltyQrDraft.mode === 'custom-template' && (
+                <div>
+                  <label
+                    htmlFor="loyalty-template-input"
+                    className="block text-xs font-semibold text-stone-600 mb-1"
+                  >
+                    Template QR (variabili: {'{token}'}, {'{points}'}, {'{total}'}, {'{totalCents}'}, {'{source}'})
+                  </label>
+                  <input
+                    id="loyalty-template-input"
+                    type="text"
+                    value={loyaltyQrDraft.customTemplate ?? ''}
+                    onChange={(e) =>
+                      updateLoyaltyQrDraft((prev) => ({
+                        ...prev,
+                        customTemplate: e.target.value,
+                      }))
+                    }
+                    placeholder="https://tua-app.it/riscatta?codice={token}&punti={points}&spesa={total}"
+                    className="w-full h-11 px-3.5 rounded-xl border border-stone-300 font-mono-num text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
+                  />
+                </div>
+              )}
+
+              {/* Live QR & Payload Preview */}
+              <div className="rounded-xl border border-dashed border-stone-300 bg-stone-50 p-3.5 space-y-2.5">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500 text-center">
+                  Anteprima QR stampato (esempio spesa € 45,00 = +2 punti)
+                </p>
+                <LoyaltyQrBlock
+                  token="M1-s-2-4500-demo123456"
+                  totalAmount={45}
+                  compact
+                  configOverride={loyaltyQrDraft}
+                />
+                <div className="rounded-lg bg-white border border-stone-200 px-2.5 py-2">
+                  <p className="text-[10px] font-bold text-stone-500 mb-0.5">
+                    Testo codificato nel QR:
+                  </p>
+                  <p className="text-[11px] font-mono-num text-stone-800 break-all">
+                    {buildLoyaltyRedeemUrl(
+                      'M1-s-2-4500-demo123456',
+                      loyaltyQrDraft
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              {/* REST API Endpoints for External App */}
+              {(() => {
+                const apiBase = getLoyaltyPublicBaseUrl().replace(/\/+$/, '');
+                const verifyEndpoint = `${apiBase}/api/loyalty/verify?token=M1-...`;
+                const redeemEndpoint = `${apiBase}/api/loyalty/redeem`;
+                return (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-3.5 space-y-2.5 text-xs text-stone-700">
+                    <p className="font-bold text-stone-900">
+                      API Verifica &amp; Riscatto Single-Use per App Esterna
+                    </p>
+                    <p className="text-[11px] text-stone-600 leading-relaxed">
+                      La tua app esterna può verificare il codice letto dal QR e bloccarlo dopo il primo utilizzo tramite questi endpoint HTTP (CORS attivo):
+                    </p>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 bg-white border border-stone-200 rounded-lg px-2.5 py-1.5">
+                        <span className="font-mono-num text-[11px] text-stone-800 truncate">
+                          GET {verifyEndpoint}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyApiUrl('verify', verifyEndpoint)}
+                          className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded bg-stone-100 hover:bg-stone-200 text-[10px] font-bold text-stone-700 cursor-pointer"
+                        >
+                          {copiedApiSnippet === 'verify' ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-600" />
+                              <span>Copiato</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              <span>Copia</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 bg-white border border-stone-200 rounded-lg px-2.5 py-1.5">
+                        <span className="font-mono-num text-[11px] text-stone-800 truncate">
+                          POST {redeemEndpoint}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyApiUrl('redeem', redeemEndpoint)}
+                          className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded bg-stone-100 hover:bg-stone-200 text-[10px] font-bold text-stone-700 cursor-pointer"
+                        >
+                          {copiedApiSnippet === 'redeem' ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-600" />
+                              <span>Copiato</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              <span>Copia</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <p className="text-[10px] font-mono-num text-stone-600 leading-relaxed">
+                      POST JSON body: {'{"token":"...","customerId":"..."}'} → 200 OK (punti assegnati) oppure 409 ALREADY_USED (già usato).
+                    </p>
+                  </div>
+                );
+              })()}
+
+              <button
+                type="submit"
+                className="w-full h-11 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-sm font-bold flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer"
+              >
+                {loyaltyQrSavedFeedback ? (
+                  <>
+                    <Check className="w-4 h-4 text-emerald-400" />
+                    <span>Configurazione QR Salvata</span>
+                  </>
+                ) : (
+                  <span>Salva Impostazioni QR App Esterna</span>
                 )}
               </button>
             </form>

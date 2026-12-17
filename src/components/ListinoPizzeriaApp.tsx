@@ -74,6 +74,11 @@ import { PizzaModal } from './PizzaModal';
 import { CartPanel, type CheckoutCustomerDetails } from './CartPanel';
 import { ManagerPanel } from './ManagerPanel';
 import { OrderBarcode } from './OrderBarcode';
+import { LoyaltyQrBlock } from './LoyaltyQrBlock';
+import {
+  ensureLoyaltyTokenForAmount,
+  generateLoyaltyToken,
+} from '../services/loyaltyQrService';
 import {
   KitchenSubRegistries,
   type SubRegistryView,
@@ -995,6 +1000,7 @@ export function ListinoPizzeriaApp({
       (sum, item) => sum + item.unitPrice * item.quantity,
       0
     );
+    const loyalty = generateLoyaltyToken('comanda', subtotal);
     const now = new Date();
     const orderNumber = String(Math.floor(1000 + Math.random() * 9000));
     const receipt: OrderReceipt = {
@@ -1026,6 +1032,8 @@ export function ListinoPizzeriaApp({
       customerAddress: '',
       subtotal,
       total: subtotal,
+      loyaltyQrToken: loyalty?.token,
+      loyaltyPoints: loyalty?.points,
     };
 
     lastLocalMutationAtRef.current = Date.now();
@@ -1239,16 +1247,29 @@ export function ListinoPizzeriaApp({
   };
 
   const handleSaveOrderFromEditor = (savedOrder: OrderReceipt) => {
+    const ensured =
+      savedOrder.status !== 'annullata'
+        ? ensureLoyaltyTokenForAmount(
+            savedOrder.loyaltyQrToken,
+            'comanda',
+            savedOrder.total
+          )
+        : { token: undefined, points: 0 };
+    const orderWithLoyalty: OrderReceipt = {
+      ...savedOrder,
+      loyaltyQrToken: ensured.token,
+      loyaltyPoints: ensured.points > 0 ? ensured.points : undefined,
+    };
     lastLocalMutationAtRef.current = Date.now();
     setOrders((prev) => {
-      const exists = prev.some((o) => o.id === savedOrder.id);
+      const exists = prev.some((o) => o.id === orderWithLoyalty.id);
       const next = exists
-        ? prev.map((o) => (o.id === savedOrder.id ? savedOrder : o))
-        : [savedOrder, ...prev];
+        ? prev.map((o) => (o.id === orderWithLoyalty.id ? orderWithLoyalty : o))
+        : [orderWithLoyalty, ...prev];
       return sortOrdersNewestFirst(next);
     });
-    postOrdersBroadcast({ type: 'upsert', order: savedOrder });
-    void upsertOrderInSupabase(savedOrder).then((err) => {
+    postOrdersBroadcast({ type: 'upsert', order: orderWithLoyalty });
+    void upsertOrderInSupabase(orderWithLoyalty).then((err) => {
       setOrdersSyncError(err);
     });
   };
@@ -2836,13 +2857,21 @@ export function ListinoPizzeriaApp({
             </>
           )}
           <div className="border-t border-dashed border-black my-2" />
-          <div className="text-center pt-1">
+          <div className="text-center pt-1 flex flex-col items-center">
             <OrderBarcode
               orderNumber={printableReceipt.orderNumber}
               total={printableReceipt.total}
               subtotal={printableReceipt.subtotal}
               compact
             />
+            {printableReceipt.status !== 'annullata' && (
+              <LoyaltyQrBlock
+                token={printableReceipt.loyaltyQrToken}
+                totalAmount={printableReceipt.total}
+                compact
+                thermalPrint
+              />
+            )}
           </div>
         </div>
       );

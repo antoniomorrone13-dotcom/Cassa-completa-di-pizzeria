@@ -75,6 +75,10 @@ function loadStartupStoreSettings(): StoreSettings {
           ...(saved.connections?.posCreditCard || {}),
         },
       },
+      loyaltyQr: {
+        ...DEFAULT_STORE_SETTINGS.loyaltyQr!,
+        ...(saved.loyaltyQr || {}),
+      },
     };
   } catch {
     return DEFAULT_STORE_SETTINGS;

@@ -16,14 +16,25 @@ const DEFAULT_SUPABASE_ANON_KEY =
 const runtimeConfig =
   typeof window !== 'undefined' ? window.__APP_CONFIG__ : undefined;
 
+const viteEnv =
+  typeof import.meta !== 'undefined'
+    ? (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+    : undefined;
+const nodeEnv =
+  typeof process !== 'undefined'
+    ? (process.env as Record<string, string | undefined>)
+    : undefined;
+
 const supabaseUrl =
   runtimeConfig?.VITE_SUPABASE_URL?.trim() ||
-  (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() ||
+  viteEnv?.VITE_SUPABASE_URL?.trim() ||
+  nodeEnv?.VITE_SUPABASE_URL?.trim() ||
   DEFAULT_SUPABASE_URL;
 
 const supabaseAnonKey =
   runtimeConfig?.VITE_SUPABASE_ANON_KEY?.trim() ||
-  (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() ||
+  viteEnv?.VITE_SUPABASE_ANON_KEY?.trim() ||
+  nodeEnv?.VITE_SUPABASE_ANON_KEY?.trim() ||
   DEFAULT_SUPABASE_ANON_KEY;
 
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);

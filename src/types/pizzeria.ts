@@ -110,6 +110,8 @@ export interface OrderReceipt {
   customerAddress: string;
   subtotal: number;
   total: number;
+  loyaltyQrToken?: string;
+  loyaltyPoints?: number;
 }
 
 export interface ChatMessage {

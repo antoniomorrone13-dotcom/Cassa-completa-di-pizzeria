@@ -16,6 +16,7 @@ import {
   voidReceiptMovement,
 } from './src/db/cashSessions.ts';
 import { type AuthRequest, requireAuth } from './src/middleware/auth.ts';
+import { isSupabaseConfigured, supabase } from './src/lib/supabase.ts';
 import type { CashMovementType, PaymentMethod } from './src/types/pos.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1096,6 +1097,406 @@ Regole precise per il parsing:
           ? error.message
           : 'Stampante fiscale Custom Q3X-F RT non raggiungibile su rete LAN.';
       return res.status(502).json({ ok: false, error: message });
+    }
+  });
+
+  // --- Raccolta Punti QR: Endpoint pubblici per App Esterna (Verifica & Riscatto Single-Use) ---
+  const LOYALTY_TOKEN_REGEX = /^M1-[sc]-[0-9]+-[0-9]+-[a-z0-9]{8,24}$/;
+
+  const extractLoyaltyTokenServer = (rawInput: unknown): string | null => {
+    if (typeof rawInput !== 'string') return null;
+    const trimmed = rawInput.trim();
+    if (!trimmed) return null;
+    if (LOYALTY_TOKEN_REGEX.test(trimmed)) return trimmed;
+
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const parsedJson = JSON.parse(trimmed) as Record<string, unknown>;
+        for (const k of ['token', 'loyalty', 'code', 'qr']) {
+          const v = parsedJson[k];
+          if (typeof v === 'string' && LOYALTY_TOKEN_REGEX.test(v.trim())) {
+            return v.trim();
+          }
+        }
+      } catch {
+        // ignore JSON parse errors
+      }
+    }
+
+    try {
+      const parsedUrl = new URL(trimmed);
+      for (const key of ['loyalty', 'token', 'code', 'qr']) {
+        const param = parsedUrl.searchParams.get(key)?.trim();
+        if (param && LOYALTY_TOKEN_REGEX.test(param)) return param;
+      }
+      for (const val of parsedUrl.searchParams.values()) {
+        const cleanVal = val.trim();
+        if (LOYALTY_TOKEN_REGEX.test(cleanVal)) return cleanVal;
+      }
+    } catch {
+      // fallback regex below
+    }
+
+    const match = /(M1-[sc]-[0-9]+-[0-9]+-[a-z0-9]{8,24})/.exec(trimmed);
+    return match ? match[1] : null;
+  };
+
+  const parseLoyaltyTokenServer = (rawInput: unknown) => {
+    const token = extractLoyaltyTokenServer(rawInput);
+    if (!token || !LOYALTY_TOKEN_REGEX.test(token)) return null;
+    const parts = token.split('-');
+    if (parts.length !== 5) return null;
+    const [, typeChar, ptsRaw, centsRaw] = parts;
+    const points = Number(ptsRaw);
+    const totalCents = Number(centsRaw);
+    if (
+      !Number.isInteger(points) ||
+      !Number.isInteger(totalCents) ||
+      points < 1 ||
+      points > 1250 ||
+      totalCents <= 2000 ||
+      totalCents > 25000 * 100
+    ) {
+      return null;
+    }
+    const totalEur = Math.round((totalCents / 100 + Number.EPSILON) * 100) / 100;
+    const expectedPoints = Math.min(
+      1250,
+      Math.max(1, Math.floor((totalEur + 0.0001) / 20))
+    );
+    if (expectedPoints !== points) return null;
+    return {
+      token,
+      sourceType: (typeChar === 's' ? 'scontrino' : 'comanda') as
+        | 'scontrino'
+        | 'comanda',
+      points,
+      totalEur,
+      totalCents,
+    };
+  };
+
+  const loyaltyTokenToUuid = (token: string): string => {
+    const hex = crypto
+      .createHash('sha256')
+      .update(`loyalty-token:${token}`, 'utf-8')
+      .digest('hex');
+    const bytes = hex.slice(0, 32).split('');
+    bytes[12] = '4';
+    const variantNibble = (parseInt(bytes[16], 16) & 0x3) | 0x8;
+    bytes[16] = variantNibble.toString(16);
+    const u = bytes.join('');
+    return `${u.slice(0, 8)}-${u.slice(8, 12)}-${u.slice(12, 16)}-${u.slice(16, 20)}-${u.slice(20, 32)}`;
+  };
+
+  const checkLoyaltyVoidedServer = async (
+    parsed: NonNullable<ReturnType<typeof parseLoyaltyTokenServer>>
+  ): Promise<{ voided: boolean; docNumber?: string; reason?: string }> => {
+    if (!isSupabaseConfigured || !supabase) return { voided: false };
+    try {
+      if (parsed.sourceType === 'comanda') {
+        const { data, error } = await supabase
+          .from('orders')
+          .select('id, data')
+          .filter('data->>loyaltyQrToken', 'eq', parsed.token)
+          .limit(1);
+        if (!error && Array.isArray(data) && data.length > 0) {
+          const raw = (data[0] as { data?: Record<string, unknown> }).data;
+          if (raw) {
+            const status = String(raw.status ?? '');
+            const orderNum =
+              typeof raw.orderNumber === 'string' && raw.orderNumber.trim()
+                ? `#${raw.orderNumber.trim()}`
+                : undefined;
+            if (status === 'annullata') {
+              return {
+                voided: true,
+                docNumber: orderNum,
+                reason: 'Questa comanda risulta annullata e non assegna punti.',
+              };
+            }
+            return { voided: false, docNumber: orderNum };
+          }
+        }
+      } else {
+        const { data, error } = await supabase
+          .from('movimenti_cassa')
+          .select('id, note')
+          .ilike('note', `%${parsed.token}%`)
+          .limit(1);
+        if (!error && Array.isArray(data) && data.length > 0) {
+          const row = data[0] as { id: string | number; note?: string | null };
+          const movId = String(row.id);
+          const progMatch = row.note?.match(/Scontrino\s+#(\d+)/i);
+          const docNum = progMatch?.[1] ? `#${progMatch[1]}` : `#${movId}`;
+          const { data: voidRows } = await supabase
+            .from('movimenti_cassa')
+            .select('id')
+            .eq('tipo', 'uscita_spesa')
+            .ilike('note', `%[VOID:${movId}]%`)
+            .limit(1);
+          if (Array.isArray(voidRows) && voidRows.length > 0) {
+            return {
+              voided: true,
+              docNumber: docNum,
+              reason: 'Questo scontrino risulta annullato e non assegna punti.',
+            };
+          }
+          return { voided: false, docNumber: docNum };
+        }
+      }
+    } catch {
+      // ignore transient Supabase lookup failure
+    }
+    return { voided: false };
+  };
+
+  const findLoyaltyRedemptionServer = async (
+    token: string
+  ): Promise<{ redeemedAt?: string; externalApp?: string } | null> => {
+    if (!isSupabaseConfigured || !supabase) return null;
+    const deterministicId = loyaltyTokenToUuid(token);
+    const { data: byIdRows, error: byIdError } = await supabase
+      .from('orders')
+      .select('data')
+      .eq('id', deterministicId)
+      .limit(1);
+
+    if (!byIdError && Array.isArray(byIdRows) && byIdRows.length > 0) {
+      const payload = (byIdRows[0] as { data?: Record<string, unknown> }).data;
+      if (payload?.__recordType === 'loyalty_redemption') {
+        return {
+          redeemedAt:
+            typeof payload.redeemedAt === 'string' ? payload.redeemedAt : undefined,
+          externalApp:
+            typeof payload.externalApp === 'string' ? payload.externalApp : undefined,
+        };
+      }
+    }
+
+    const { data: byTokenRows, error: byTokenError } = await supabase
+      .from('orders')
+      .select('data')
+      .filter('data->>__recordType', 'eq', 'loyalty_redemption')
+      .filter('data->>tokenId', 'eq', token)
+      .limit(1);
+
+    if (!byTokenError && Array.isArray(byTokenRows) && byTokenRows.length > 0) {
+      const payload = (byTokenRows[0] as { data?: Record<string, unknown> }).data;
+      return {
+        redeemedAt:
+          typeof payload?.redeemedAt === 'string' ? payload.redeemedAt : undefined,
+        externalApp:
+          typeof payload?.externalApp === 'string' ? payload.externalApp : undefined,
+      };
+    }
+
+    return null;
+  };
+
+  app.use('/api/loyalty', (req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization, X-Loyalty-Key'
+    );
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+    next();
+  });
+
+  app.get('/api/loyalty/verify', async (req, res) => {
+    try {
+      const rawInput =
+        req.query.token ??
+        req.query.loyalty ??
+        req.query.code ??
+        req.query.url ??
+        req.query.q ??
+        '';
+      const parsed = parseLoyaltyTokenServer(rawInput);
+      if (!parsed) {
+        return res.status(400).json({
+          ok: false,
+          valid: false,
+          code: 'INVALID_TOKEN',
+          error:
+            'Codice QR punti non valido o inferiore alla soglia minima (oltre 20 €).',
+        });
+      }
+
+      const [voidCheck, existingRedemption] = await Promise.all([
+        checkLoyaltyVoidedServer(parsed),
+        findLoyaltyRedemptionServer(parsed.token),
+      ]);
+
+      const alreadyUsed = Boolean(existingRedemption);
+      const valid = !voidCheck.voided && !alreadyUsed;
+
+      return res.json({
+        ok: true,
+        valid,
+        token: parsed.token,
+        sourceType: parsed.sourceType,
+        points: parsed.points,
+        totalEur: parsed.totalEur,
+        totalCents: parsed.totalCents,
+        docNumber: voidCheck.docNumber || null,
+        voided: voidCheck.voided,
+        voidReason: voidCheck.reason || null,
+        alreadyUsed,
+        redeemedAt: existingRedemption?.redeemedAt || null,
+      });
+    } catch (error) {
+      return handleRouteError(
+        res,
+        error,
+        'Errore durante la verifica del QR punti.'
+      );
+    }
+  });
+
+  app.post('/api/loyalty/redeem', async (req, res) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const rawInput =
+        body.token ?? body.loyalty ?? body.code ?? body.url ?? body.qr ?? '';
+      const parsed = parseLoyaltyTokenServer(rawInput);
+      if (!parsed) {
+        return res.status(400).json({
+          ok: false,
+          code: 'INVALID_TOKEN',
+          error:
+            'Codice QR punti non valido o importo non superiore a 20 €.',
+        });
+      }
+
+      const voidCheck = await checkLoyaltyVoidedServer(parsed);
+      if (voidCheck.voided) {
+        return res.status(410).json({
+          ok: false,
+          code: 'DOCUMENT_VOIDED',
+          error:
+            voidCheck.reason ||
+            'Questo documento risulta annullato e non assegna punti.',
+        });
+      }
+
+      if (!isSupabaseConfigured || !supabase) {
+        return res.status(503).json({
+          ok: false,
+          code: 'STORAGE_UNAVAILABLE',
+          error: 'Archivio Supabase non configurato su questo server.',
+        });
+      }
+
+      const existing = await findLoyaltyRedemptionServer(parsed.token);
+      if (existing) {
+        return res.status(409).json({
+          ok: false,
+          code: 'ALREADY_USED',
+          error:
+            'Questo QR code è già stato utilizzato (valido una sola volta).',
+          redeemedAt: existing.redeemedAt || null,
+        });
+      }
+
+      const redeemedAt = new Date().toISOString();
+      const docNumber =
+        voidCheck.docNumber ||
+        parsed.token.split('-')[4]?.slice(0, 8).toUpperCase() ||
+        'QR';
+      const redemptionPayload = {
+        __recordType: 'loyalty_redemption',
+        tokenId: parsed.token,
+        sourceType: parsed.sourceType,
+        docNumber,
+        totalEur: parsed.totalEur,
+        points: parsed.points,
+        customerId:
+          typeof body.customerId === 'string'
+            ? body.customerId.trim().slice(0, 128)
+            : undefined,
+        customerEmail:
+          typeof body.customerEmail === 'string'
+            ? body.customerEmail.trim().slice(0, 160)
+            : undefined,
+        customerName:
+          typeof body.customerName === 'string'
+            ? body.customerName.trim().slice(0, 120)
+            : undefined,
+        externalApp:
+          typeof body.externalApp === 'string'
+            ? body.externalApp.trim().slice(0, 80)
+            : 'external-app',
+        redeemedAt,
+      };
+
+      const deterministicId = loyaltyTokenToUuid(parsed.token);
+      const { error: insertWithIdErr } = await supabase
+        .from('orders')
+        .insert({ id: deterministicId, data: redemptionPayload });
+
+      if (insertWithIdErr) {
+        const errCode = insertWithIdErr.code ?? '';
+        const errMsg = (insertWithIdErr.message ?? '').toLowerCase();
+
+        if (errCode === '23505' || errMsg.includes('duplicate key')) {
+          return res.status(409).json({
+            ok: false,
+            code: 'ALREADY_USED',
+            error:
+              'Questo QR code è già stato utilizzato (valido una sola volta).',
+          });
+        }
+
+        if (
+          errCode === '22P02' ||
+          errCode === '428C9' ||
+          errMsg.includes('generated always')
+        ) {
+          const raceCheck = await findLoyaltyRedemptionServer(parsed.token);
+          if (raceCheck) {
+            return res.status(409).json({
+              ok: false,
+              code: 'ALREADY_USED',
+              error:
+                'Questo QR code è già stato utilizzato (valido una sola volta).',
+              redeemedAt: raceCheck.redeemedAt || null,
+            });
+          }
+          const { error: autoIdErr } = await supabase
+            .from('orders')
+            .insert({ data: redemptionPayload });
+          if (autoIdErr) {
+            throw new Error(autoIdErr.message || 'Errore salvataggio riscatto QR.');
+          }
+        } else {
+          throw new Error(
+            insertWithIdErr.message || 'Errore registrazione riscatto QR.'
+          );
+        }
+      }
+
+      return res.json({
+        ok: true,
+        redeemed: true,
+        token: parsed.token,
+        sourceType: parsed.sourceType,
+        points: parsed.points,
+        totalEur: parsed.totalEur,
+        totalCents: parsed.totalCents,
+        docNumber,
+        redeemedAt,
+      });
+    } catch (error) {
+      return handleRouteError(
+        res,
+        error,
+        'Errore durante il riscatto del QR punti.'
+      );
     }
   });
 

@@ -6,4 +6,6 @@ window.addEventListener('beforeinstallprompt', (event) => {
   event.preventDefault();
 });
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  <App />
+);
