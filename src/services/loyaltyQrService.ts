@@ -796,18 +796,14 @@ export async function syncQrTokenToSupabasePunti(
         });
 
         const contentType = response.headers.get('content-type') || '';
-        if (
-          response.status !== 404 &&
-          response.status !== 405 &&
-          contentType.includes('application/json')
-        ) {
+        if (contentType.includes('application/json')) {
           const payload = (await response.json().catch(() => ({}))) as {
             ok?: boolean;
             alreadyExists?: boolean;
             code?: string;
             error?: string;
           };
-          if (response.ok && payload.ok) {
+          if (response.ok && payload.ok === true) {
             markTokenSyncedLocally(cleanToken);
             const okRes: SyncQrTokenResult = {
               ok: true,
@@ -825,7 +821,17 @@ export async function syncQrTokenToSupabasePunti(
             });
             return okRes;
           }
-          if (payload.code !== 'NEEDS_PASSWORD') {
+          const knownExpressErrorCodes = new Set([
+            'INVALID_UUID',
+            'PUNTI_AUTH_FAILED',
+            'RLS_DENIED',
+            'INSERT_ERROR',
+            'PUNTI_NOT_CONFIGURED',
+          ]);
+          if (
+            typeof payload.code === 'string' &&
+            knownExpressErrorCodes.has(payload.code)
+          ) {
             serverErrorResult = {
               ok: false,
               token: cleanToken,
@@ -941,26 +947,26 @@ export async function testSupabasePuntiConnection(
       }),
     });
     const contentType = res.headers.get('content-type') || '';
-    if (
-      res.status !== 404 &&
-      res.status !== 405 &&
-      contentType.includes('application/json')
-    ) {
-      const data = (await res.json().catch(() => ({}))) as Partial<TestSupabasePuntiResult>;
-      return {
-        ok: Boolean(data.ok),
-        authOk: Boolean(data.authOk),
-        selectOk: Boolean(data.selectOk),
-        insertOk: Boolean(data.insertOk),
-        rlsDenied: Boolean(data.rlsDenied),
-        email: data.email || cleanEmail,
-        userId: data.userId,
-        message:
-          data.message ||
-          (res.ok
-            ? 'Connessione a supabasePunti verificata.'
-            : 'Verifica supabasePunti non riuscita.'),
+    if (contentType.includes('application/json')) {
+      const data = (await res.json().catch(() => ({}))) as Partial<TestSupabasePuntiResult> & {
+        code?: string;
       };
+      if (typeof data.authOk === 'boolean' && data.code !== 'NEEDS_PASSWORD') {
+        return {
+          ok: Boolean(data.ok),
+          authOk: Boolean(data.authOk),
+          selectOk: Boolean(data.selectOk),
+          insertOk: Boolean(data.insertOk),
+          rlsDenied: Boolean(data.rlsDenied),
+          email: data.email || cleanEmail,
+          userId: data.userId,
+          message:
+            data.message ||
+            (res.ok
+              ? 'Connessione a supabasePunti verificata.'
+              : 'Verifica supabasePunti non riuscita.'),
+        };
+      }
     }
   } catch {
     // Fallback to direct browser check when server route is unavailable (e.g. static Vercel)

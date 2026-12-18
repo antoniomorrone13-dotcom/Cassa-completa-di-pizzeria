@@ -320,6 +320,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       loyaltyQrDraft.puntiEmail,
       loyaltyQrDraft.puntiPassword
     );
+    if (res.ok && loyaltyQrDraft.puntiPassword?.trim()) {
+      const cleaned: LoyaltyQrConfig = {
+        mode: loyaltyQrDraft.mode,
+        externalAppUrl: (loyaltyQrDraft.externalAppUrl || '').trim(),
+        queryParamName: (loyaltyQrDraft.queryParamName || 'loyalty').trim() || 'loyalty',
+        customTemplate: (loyaltyQrDraft.customTemplate || '').trim(),
+        puntiEmail:
+          (loyaltyQrDraft.puntiEmail || '').trim() || DEFAULT_SUPABASE_PUNTI_EMAIL,
+        puntiPassword: loyaltyQrDraft.puntiPassword,
+      };
+      onUpdateStoreSettings({
+        ...storeSettings,
+        loyaltyQr: cleaned,
+      });
+    }
     setPuntiTestResult(res);
     setPuntiTesting(false);
   };
