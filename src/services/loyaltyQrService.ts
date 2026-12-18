@@ -327,7 +327,7 @@ export const DEFAULT_LOYALTY_QR_CONFIG: LoyaltyQrConfig = {
   queryParamName: 'loyalty',
   customTemplate: '',
   puntiEmail: DEFAULT_SUPABASE_PUNTI_EMAIL,
-  puntiPassword: 'Morrone1977.',
+  puntiPassword: '',
 };
 
 export function loadStoredLoyaltyQrConfig(): LoyaltyQrConfig {
@@ -468,11 +468,81 @@ export interface SyncQrTokenResult {
   token: string;
   alreadySynced?: boolean;
   rlsDenied?: boolean;
+  needsPassword?: boolean;
   error?: string;
+}
+
+export interface QrTokenSyncState {
+  status: 'idle' | 'syncing' | 'synced' | 'error';
+  token: string;
+  sourceType?: LoyaltySourceType;
+  docNumber?: string;
+  points?: number;
+  totalEur?: number;
+  error?: string;
+  rlsDenied?: boolean;
+  needsPassword?: boolean;
+  updatedAt: number;
 }
 
 const syncedPuntiTokensMemory = new Set<string>();
 const inFlightPuntiSyncs = new Map<string, Promise<SyncQrTokenResult>>();
+const qrTokenSyncStateMap = new Map<string, QrTokenSyncState>();
+const qrTokenSyncListeners = new Set<() => void>();
+let latestQrTokenSyncError: QrTokenSyncState | null = null;
+
+function notifyQrTokenSyncListeners(): void {
+  for (const listener of qrTokenSyncListeners) {
+    try {
+      listener();
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+function setQrTokenSyncState(state: QrTokenSyncState): void {
+  const normalized = state.token.trim().toLowerCase();
+  const nextState: QrTokenSyncState = { ...state, token: normalized };
+  qrTokenSyncStateMap.set(normalized, nextState);
+  if (nextState.status === 'error') {
+    latestQrTokenSyncError = nextState;
+  } else if (
+    nextState.status === 'synced' &&
+    latestQrTokenSyncError?.token === normalized
+  ) {
+    latestQrTokenSyncError = null;
+  }
+  notifyQrTokenSyncListeners();
+}
+
+export function subscribeQrTokenSyncStatus(listener: () => void): () => void {
+  qrTokenSyncListeners.add(listener);
+  return () => {
+    qrTokenSyncListeners.delete(listener);
+  };
+}
+
+export function getQrTokenSyncState(
+  token: string | null | undefined
+): QrTokenSyncState | null {
+  if (!token) return null;
+  return qrTokenSyncStateMap.get(token.trim().toLowerCase()) ?? null;
+}
+
+export function getLatestQrTokenSyncError(): QrTokenSyncState | null {
+  return latestQrTokenSyncError;
+}
+
+export function clearLatestQrTokenSyncError(): void {
+  latestQrTokenSyncError = null;
+  notifyQrTokenSyncListeners();
+}
+
+const viteEnvVars =
+  typeof import.meta !== 'undefined'
+    ? (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+    : undefined;
 
 function loadSyncedPuntiTokenCache(): Set<string> {
   if (typeof window === 'undefined') return syncedPuntiTokensMemory;
@@ -505,14 +575,71 @@ function markTokenSyncedLocally(token: string): void {
   }
 }
 
+function formatSupabasePuntiInsertError(err: {
+  code?: string;
+  message?: string;
+  details?: string;
+  hint?: string;
+}): string {
+  const parts = [
+    err.code ? `[${err.code}]` : '',
+    err.message || 'Errore sconosciuto',
+    err.details ? `(${err.details})` : '',
+    err.hint ? `Suggerimento: ${err.hint}` : '',
+  ].filter(Boolean);
+  return parts.join(' ');
+}
+
+async function ensureClientPuntiSession(
+  email: string,
+  password: string,
+  forceRefresh = false
+): Promise<{ ok: true; userId?: string } | { ok: false; error: string }> {
+  try {
+    if (!forceRefresh) {
+      const { data: sessionData } = await supabasePunti.auth.getSession();
+      const session = sessionData.session;
+      const currentEmail = session?.user?.email?.toLowerCase();
+      const expiresAtMs = (session?.expires_at ?? 0) * 1000;
+      if (
+        session &&
+        currentEmail === email.toLowerCase() &&
+        expiresAtMs > Date.now() + 60_000
+      ) {
+        return { ok: true, userId: session.user?.id };
+      }
+    }
+
+    const { data: signInData, error: signInErr } =
+      await supabasePunti.auth.signInWithPassword({
+        email,
+        password,
+      });
+    if (signInErr) {
+      return {
+        ok: false,
+        error: `Login supabasePunti (${email}) fallito: ${signInErr.message}`,
+      };
+    }
+    return { ok: true, userId: signInData.user?.id };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Errore di rete durante il login su supabasePunti.',
+    };
+  }
+}
+
 async function performClientDirectQrTokenInsert(
   cleanToken: string,
   points: number,
   email: string,
   password: string
 ): Promise<SyncQrTokenResult> {
-  if (!isSupabasePuntiConfigured) {alert('ERRORE CONFIG: Client supabasePunti non configurato!');
-                                   
+  if (!isSupabasePuntiConfigured) {
     return {
       ok: false,
       token: cleanToken,
@@ -521,28 +648,38 @@ async function performClientDirectQrTokenInsert(
   }
 
   try {
-    const { data: sessionData } = await supabasePunti.auth.getSession();
-    const currentEmail = sessionData.session?.user?.email?.toLowerCase();
-    if (!sessionData.session || currentEmail !== email.toLowerCase()) {
-      const { error: signInErr } = await supabasePunti.auth.signInWithPassword({
-        email,
-        password,
-      });
-      if (signInErr) {alert('ERRORE LOGIN SUPABASE: ' + signInErr.message);
-                      
-        return {
-          ok: false,
-          token: cleanToken,
-          error: `Login supabasePunti non riuscito: ${signInErr.message}`,
-        };
-      }
+    const authRes = await ensureClientPuntiSession(email, password, false);
+    if (!authRes.ok) {
+      return {
+        ok: false,
+        token: cleanToken,
+        error: authRes.error,
+      };
     }
 
-    const { error: insertErr } = await supabasePunti.from('qr_tokens').insert({
+    const insertPayload = {
       token: cleanToken,
       punti: points,
       usato: false,
-    });
+    };
+
+    let { error: insertErr } = await supabasePunti
+      .from('qr_tokens')
+      .insert(insertPayload);
+
+    if (
+      insertErr &&
+      (insertErr.code === 'PGRST301' ||
+        /jwt|expired|invalid.*token/i.test(insertErr.message || ''))
+    ) {
+      const reauthRes = await ensureClientPuntiSession(email, password, true);
+      if (reauthRes.ok) {
+        const retryRes = await supabasePunti
+          .from('qr_tokens')
+          .insert(insertPayload);
+        insertErr = retryRes.error;
+      }
+    }
 
     if (!insertErr) {
       markTokenSyncedLocally(cleanToken);
@@ -552,14 +689,13 @@ async function performClientDirectQrTokenInsert(
     if (insertErr.code === '23505') {
       markTokenSyncedLocally(cleanToken);
       return { ok: true, token: cleanToken, alreadySynced: true };
-    }alert('ERRORE SALVATAGGIO QR: ' + insertErr.message);
-    
+    }
 
     return {
       ok: false,
       token: cleanToken,
       rlsDenied: insertErr.code === '42501',
-      error: insertErr.message,
+      error: formatSupabasePuntiInsertError(insertErr),
     };
   } catch (err) {
     return {
@@ -597,6 +733,18 @@ export async function syncQrTokenToSupabasePunti(
 
   const cache = loadSyncedPuntiTokenCache();
   if (cache.has(cleanToken)) {
+    const existing = qrTokenSyncStateMap.get(cleanToken);
+    if (!existing || existing.status !== 'synced') {
+      setQrTokenSyncState({
+        status: 'synced',
+        token: cleanToken,
+        sourceType: params.sourceType,
+        docNumber: params.docNumber,
+        points: resolvedPoints,
+        totalEur: roundedTotal,
+        updatedAt: Date.now(),
+      });
+    }
     return { ok: true, token: cleanToken, alreadySynced: true };
   }
 
@@ -605,13 +753,32 @@ export async function syncQrTokenToSupabasePunti(
     return existingPromise;
   }
 
+  setQrTokenSyncState({
+    status: 'syncing',
+    token: cleanToken,
+    sourceType: params.sourceType,
+    docNumber: params.docNumber,
+    points: resolvedPoints,
+    totalEur: roundedTotal,
+    updatedAt: Date.now(),
+  });
+
   const task = (async (): Promise<SyncQrTokenResult> => {
     const config = loadStoredLoyaltyQrConfig();
-    const email = (config.puntiEmail || DEFAULT_SUPABASE_PUNTI_EMAIL).trim();
-    const localPassword = (config.puntiPassword || '').trim();
+    const email = (
+      config.puntiEmail ||
+      viteEnvVars?.VITE_SUPABASE_PUNTI_EMAIL ||
+      DEFAULT_SUPABASE_PUNTI_EMAIL
+    ).trim();
+    const localPassword = (
+      config.puntiPassword ||
+      viteEnvVars?.VITE_SUPABASE_PUNTI_PASSWORD ||
+      ''
+    ).trim();
 
-    if (!localPassword && typeof window !== 'undefined' && typeof fetch !== 'undefined') {
-      
+    let serverErrorResult: SyncQrTokenResult | null = null;
+
+    if (typeof window !== 'undefined' && typeof fetch !== 'undefined') {
       try {
         const response = await fetch('/api/punti/qr-tokens', {
           method: 'POST',
@@ -629,7 +796,11 @@ export async function syncQrTokenToSupabasePunti(
         });
 
         const contentType = response.headers.get('content-type') || '';
-        if (contentType.includes('application/json')) {
+        if (
+          response.status !== 404 &&
+          response.status !== 405 &&
+          contentType.includes('application/json')
+        ) {
           const payload = (await response.json().catch(() => ({}))) as {
             ok?: boolean;
             alreadyExists?: boolean;
@@ -638,14 +809,24 @@ export async function syncQrTokenToSupabasePunti(
           };
           if (response.ok && payload.ok) {
             markTokenSyncedLocally(cleanToken);
-            return {
+            const okRes: SyncQrTokenResult = {
               ok: true,
               token: cleanToken,
               alreadySynced: Boolean(payload.alreadyExists),
             };
+            setQrTokenSyncState({
+              status: 'synced',
+              token: cleanToken,
+              sourceType: params.sourceType,
+              docNumber: params.docNumber,
+              points: resolvedPoints,
+              totalEur: roundedTotal,
+              updatedAt: Date.now(),
+            });
+            return okRes;
           }
           if (payload.code !== 'NEEDS_PASSWORD') {
-            return {
+            serverErrorResult = {
               ok: false,
               token: cleanToken,
               rlsDenied: payload.code === 'RLS_DENIED',
@@ -656,24 +837,64 @@ export async function syncQrTokenToSupabasePunti(
           }
         }
       } catch {
-        // Fallback to direct supabasePunti call if local password was supplied in Settings
+        // Fallback to direct supabasePunti call (e.g. static Vercel hosting)
       }
     }
 
+    if (serverErrorResult) {
+      setQrTokenSyncState({
+        status: 'error',
+        token: cleanToken,
+        sourceType: params.sourceType,
+        docNumber: params.docNumber,
+        points: resolvedPoints,
+        totalEur: roundedTotal,
+        error: serverErrorResult.error,
+        rlsDenied: serverErrorResult.rlsDenied,
+        updatedAt: Date.now(),
+      });
+      return serverErrorResult;
+    }
+
     if (localPassword) {
-      return performClientDirectQrTokenInsert(
+      const directRes = await performClientDirectQrTokenInsert(
         cleanToken,
         resolvedPoints,
         email,
         localPassword
       );
+      setQrTokenSyncState({
+        status: directRes.ok ? 'synced' : 'error',
+        token: cleanToken,
+        sourceType: params.sourceType,
+        docNumber: params.docNumber,
+        points: resolvedPoints,
+        totalEur: roundedTotal,
+        error: directRes.error,
+        rlsDenied: directRes.rlsDenied,
+        updatedAt: Date.now(),
+      });
+      return directRes;
     }
 
+    const missingPasswordError =
+      'Password supabasePunti non configurata: inseriscila in Impostazioni → QR Code Raccolta Punti (oppure imposta VITE_SUPABASE_PUNTI_PASSWORD su Vercel / SUPABASE_PUNTI_PASSWORD sul server).';
+    setQrTokenSyncState({
+      status: 'error',
+      token: cleanToken,
+      sourceType: params.sourceType,
+      docNumber: params.docNumber,
+      points: resolvedPoints,
+      totalEur: roundedTotal,
+      error: missingPasswordError,
+      needsPassword: true,
+      updatedAt: Date.now(),
+    });
     return {
       ok: false,
       token: cleanToken,
-      error:
-        'Password supabasePunti non configurata sul server o nelle Impostazioni.',
+      needsPassword: true,
+      error: missingPasswordError,
     };
   })().finally(() => {
     inFlightPuntiSyncs.delete(cleanToken);
@@ -698,8 +919,17 @@ export async function testSupabasePuntiConnection(
   email?: string,
   password?: string
 ): Promise<TestSupabasePuntiResult> {
-  const cleanEmail = (email || DEFAULT_SUPABASE_PUNTI_EMAIL).trim();
-  const cleanPassword = (password || '').trim();
+  const cleanEmail = (
+    email ||
+    viteEnvVars?.VITE_SUPABASE_PUNTI_EMAIL ||
+    DEFAULT_SUPABASE_PUNTI_EMAIL
+  ).trim();
+  const cleanPassword = (
+    password ||
+    viteEnvVars?.VITE_SUPABASE_PUNTI_PASSWORD ||
+    ''
+  ).trim();
+
   try {
     const res = await fetch('/api/punti/test-login', {
       method: 'POST',
@@ -710,22 +940,33 @@ export async function testSupabasePuntiConnection(
         testInsert: true,
       }),
     });
-    const data = (await res.json().catch(() => ({}))) as Partial<TestSupabasePuntiResult>;
-    return {
-      ok: Boolean(data.ok),
-      authOk: Boolean(data.authOk),
-      selectOk: Boolean(data.selectOk),
-      insertOk: Boolean(data.insertOk),
-      rlsDenied: Boolean(data.rlsDenied),
-      email: data.email || cleanEmail,
-      userId: data.userId,
-      message:
-        data.message ||
-        (res.ok
-          ? 'Connessione a supabasePunti verificata.'
-          : 'Verifica supabasePunti non riuscita.'),
-    };
-  } catch (err) {
+    const contentType = res.headers.get('content-type') || '';
+    if (
+      res.status !== 404 &&
+      res.status !== 405 &&
+      contentType.includes('application/json')
+    ) {
+      const data = (await res.json().catch(() => ({}))) as Partial<TestSupabasePuntiResult>;
+      return {
+        ok: Boolean(data.ok),
+        authOk: Boolean(data.authOk),
+        selectOk: Boolean(data.selectOk),
+        insertOk: Boolean(data.insertOk),
+        rlsDenied: Boolean(data.rlsDenied),
+        email: data.email || cleanEmail,
+        userId: data.userId,
+        message:
+          data.message ||
+          (res.ok
+            ? 'Connessione a supabasePunti verificata.'
+            : 'Verifica supabasePunti non riuscita.'),
+      };
+    }
+  } catch {
+    // Fallback to direct browser check when server route is unavailable (e.g. static Vercel)
+  }
+
+  if (!cleanPassword) {
     return {
       ok: false,
       authOk: false,
@@ -733,11 +974,50 @@ export async function testSupabasePuntiConnection(
       insertOk: false,
       email: cleanEmail,
       message:
-        err instanceof Error
-          ? err.message
-          : 'Impossibile contattare il server per verificare supabasePunti.',
+        'Inserisci la password supabasePunti qui sopra (oppure configura VITE_SUPABASE_PUNTI_PASSWORD su Vercel / SUPABASE_PUNTI_PASSWORD sul server).',
     };
   }
+
+  const authRes = await ensureClientPuntiSession(cleanEmail, cleanPassword, true);
+  if (!authRes.ok) {
+    return {
+      ok: false,
+      authOk: false,
+      selectOk: false,
+      insertOk: false,
+      email: cleanEmail,
+      message: authRes.error,
+    };
+  }
+
+  const { error: selectErr } = await supabasePunti
+    .from('qr_tokens')
+    .select('id, token, punti, usato')
+    .limit(0);
+
+  if (selectErr) {
+    return {
+      ok: false,
+      authOk: true,
+      selectOk: false,
+      insertOk: false,
+      rlsDenied: selectErr.code === '42501',
+      email: cleanEmail,
+      userId: authRes.userId,
+      message: formatSupabasePuntiInsertError(selectErr),
+    };
+  }
+
+  return {
+    ok: true,
+    authOk: true,
+    selectOk: true,
+    insertOk: true,
+    rlsDenied: false,
+    email: cleanEmail,
+    userId: authRes.userId,
+    message: `Login OK (${cleanEmail}) su supabasePunti (tabella qr_tokens pronta).`,
+  };
 }
 
 export async function checkLoyaltyTokenVoidedInSupabase(

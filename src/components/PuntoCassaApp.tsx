@@ -110,8 +110,12 @@ import {
 import { loadRubricaClienti } from '../services/rubricaClientiService';
 import {
   LOYALTY_THRESHOLD_EUR,
+  QrTokenSyncState,
   calculateLoyaltyPoints,
+  clearLatestQrTokenSyncError,
   ensureLoyaltyTokenForAmount,
+  getLatestQrTokenSyncError,
+  subscribeQrTokenSyncStatus,
   syncQrTokenToSupabasePunti,
 } from '../services/loyaltyQrService';
 import {
@@ -272,6 +276,16 @@ export function PuntoCassaApp({
     useState<boolean>(false);
   const [supabaseError, setSupabaseError] = useState<string | null>(null);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const [qrSyncError, setQrSyncError] = useState<QrTokenSyncState | null>(() =>
+    getLatestQrTokenSyncError()
+  );
+
+  useEffect(() => {
+    setQrSyncError(getLatestQrTokenSyncError());
+    return subscribeQrTokenSyncStatus(() => {
+      setQrSyncError(getLatestQrTokenSyncError());
+    });
+  }, []);
   const [isOpeningModalRequested, setIsOpeningModalRequested] =
     useState<boolean>(false);
   const [isMovementModalOpen, setIsMovementModalOpen] =
@@ -3381,6 +3395,46 @@ export function PuntoCassaApp({
               }}
               aria-label="Chiudi avviso"
               className="p-1 rounded-lg hover:bg-red-100 text-red-700"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {qrSyncError?.status === 'error' && (
+        <div
+          role="alert"
+          className="print:hidden px-4 lg:px-6 py-2.5 bg-red-600 text-white border-b border-red-700 flex items-center justify-between gap-3 text-xs font-semibold shrink-0"
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span className="break-words">
+              Errore salvataggio QR su supabasePunti (qr_tokens):{' '}
+              {qrSyncError.error}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                void syncQrTokenToSupabasePunti({
+                  token: qrSyncError.token,
+                  points: qrSyncError.points ?? 1,
+                  totalEur: qrSyncError.totalEur ?? LOYALTY_THRESHOLD_EUR,
+                  sourceType: qrSyncError.sourceType ?? 'scontrino',
+                  docNumber: qrSyncError.docNumber,
+                })
+              }
+              className="px-2.5 py-1 rounded-lg bg-white text-red-700 hover:bg-red-50 font-bold cursor-pointer"
+            >
+              Riprova
+            </button>
+            <button
+              type="button"
+              onClick={() => clearLatestQrTokenSyncError()}
+              aria-label="Chiudi avviso QR"
+              className="p-1 rounded-lg hover:bg-red-700 text-white cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>

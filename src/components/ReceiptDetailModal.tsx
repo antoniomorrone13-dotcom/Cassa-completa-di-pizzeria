@@ -1,7 +1,23 @@
 import React, { useEffect, useState } from 'react';
-import { Ban, CheckCircle2, Loader2, Printer, Send, X, XCircle } from 'lucide-react';
+import {
+  AlertTriangle,
+  Ban,
+  CheckCircle2,
+  Loader2,
+  Printer,
+  Send,
+  X,
+  XCircle,
+} from 'lucide-react';
 import { Receipt, StoreSettings } from '../types/pos';
 import { sendReceiptToRt } from '../services/hardwareBridge';
+import {
+  QrTokenSyncState,
+  calculateLoyaltyPoints,
+  getQrTokenSyncState,
+  subscribeQrTokenSyncStatus,
+  syncQrTokenToSupabasePunti,
+} from '../services/loyaltyQrService';
 import { LoyaltyQrBlock } from './LoyaltyQrBlock';
 import {
   calculateLineTotal,
@@ -29,6 +45,9 @@ export const ReceiptDetailModal: React.FC<ReceiptDetailModalProps> = ({
   const [sendingRt, setSendingRt] = useState(false);
   const [confirmVoid, setConfirmVoid] = useState(false);
   const [voiding, setVoiding] = useState(false);
+  const [qrSyncState, setQrSyncState] = useState<QrTokenSyncState | null>(() =>
+    getQrTokenSyncState(receipt?.loyaltyQrToken)
+  );
 
   useEffect(() => {
     setRtFeedback(null);
@@ -36,6 +55,15 @@ export const ReceiptDetailModal: React.FC<ReceiptDetailModalProps> = ({
     setConfirmVoid(false);
     setVoiding(false);
   }, [receipt?.id]);
+
+  useEffect(() => {
+    const token = receipt?.loyaltyQrToken;
+    setQrSyncState(getQrTokenSyncState(token));
+    if (!token) return;
+    return subscribeQrTokenSyncStatus(() => {
+      setQrSyncState(getQrTokenSyncState(token));
+    });
+  }, [receipt?.loyaltyQrToken]);
 
   if (!receipt) return null;
 
@@ -111,6 +139,44 @@ export const ReceiptDetailModal: React.FC<ReceiptDetailModalProps> = ({
               <span className="font-mono-num text-2xl font-extrabold">
                 {formatCurrency(receipt.changeGiven)}
               </span>
+            </div>
+          )}
+
+        {receipt.status !== 'voided' &&
+          receipt.loyaltyQrToken &&
+          qrSyncState?.status === 'error' && (
+            <div
+              role="alert"
+              className="print:hidden px-4 py-2.5 bg-red-600 text-white flex items-start justify-between gap-2.5 text-xs shrink-0"
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="font-bold">
+                    Errore salvataggio QR su supabasePunti (qr_tokens)
+                  </p>
+                  <p className="text-red-100 break-words">
+                    {qrSyncState.error}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  void syncQrTokenToSupabasePunti({
+                    token: receipt.loyaltyQrToken!,
+                    points:
+                      receipt.loyaltyPoints ??
+                      calculateLoyaltyPoints(receipt.totalGross),
+                    totalEur: receipt.totalGross,
+                    sourceType: 'scontrino',
+                    docNumber: `#${String(receipt.progressiveNumber).padStart(3, '0')}`,
+                  })
+                }
+                className="shrink-0 px-2.5 py-1 rounded-lg bg-white text-red-700 hover:bg-red-50 font-bold cursor-pointer"
+              >
+                Riprova
+              </button>
             </div>
           )}
 
@@ -293,6 +359,8 @@ export const ReceiptDetailModal: React.FC<ReceiptDetailModalProps> = ({
               <LoyaltyQrBlock
                 token={receipt.loyaltyQrToken}
                 totalAmount={receipt.totalGross}
+                sourceType="scontrino"
+                docNumber={`#${String(receipt.progressiveNumber).padStart(3, '0')}`}
               />
             )}
 

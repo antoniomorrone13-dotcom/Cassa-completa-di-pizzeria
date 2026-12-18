@@ -77,9 +77,13 @@ import { OrderBarcode } from './OrderBarcode';
 import { LoyaltyQrBlock } from './LoyaltyQrBlock';
 import {
   LOYALTY_THRESHOLD_EUR,
+  QrTokenSyncState,
   calculateLoyaltyPoints,
+  clearLatestQrTokenSyncError,
   ensureLoyaltyTokenForAmount,
   generateLoyaltyToken,
+  getLatestQrTokenSyncError,
+  subscribeQrTokenSyncStatus,
   syncQrTokenToSupabasePunti,
 } from '../services/loyaltyQrService';
 import {
@@ -390,6 +394,16 @@ export function ListinoPizzeriaApp({
   const [qrPasswordInput, setQrPasswordInput] = useState('');
   const [qrPasswordError, setQrPasswordError] = useState('');
   const [showQrPassword, setShowQrPassword] = useState(false);
+  const [qrSyncError, setQrSyncError] = useState<QrTokenSyncState | null>(() =>
+    getLatestQrTokenSyncError()
+  );
+
+  useEffect(() => {
+    setQrSyncError(getLatestQrTokenSyncError());
+    return subscribeQrTokenSyncStatus(() => {
+      setQrSyncError(getLatestQrTokenSyncError());
+    });
+  }, []);
 
   const isEditingSelection =
     activeModalItem !== null ||
@@ -2930,6 +2944,49 @@ export function ListinoPizzeriaApp({
         </div>
       );
     })()}
+      {qrSyncError?.status === 'error' && (
+        <div
+          role="alert"
+          className="print:hidden fixed bottom-4 left-4 right-4 sm:left-auto sm:right-4 sm:max-w-lg z-50 rounded-xl border border-red-700 bg-red-600 text-white shadow-xl px-4 py-3 text-xs flex items-start justify-between gap-3"
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <p className="font-bold">
+                Errore salvataggio QR su supabasePunti (qr_tokens)
+              </p>
+              <p className="text-red-100 break-words mt-0.5">
+                {qrSyncError.error}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                void syncQrTokenToSupabasePunti({
+                  token: qrSyncError.token,
+                  points: qrSyncError.points ?? 1,
+                  totalEur: qrSyncError.totalEur ?? LOYALTY_THRESHOLD_EUR,
+                  sourceType: qrSyncError.sourceType ?? 'comanda',
+                  docNumber: qrSyncError.docNumber,
+                })
+              }
+              className="px-2.5 py-1 rounded-lg bg-white text-red-700 hover:bg-red-50 font-bold cursor-pointer"
+            >
+              Riprova
+            </button>
+            <button
+              type="button"
+              onClick={() => clearLatestQrTokenSyncError()}
+              aria-label="Chiudi avviso QR"
+              className="p-1 rounded-lg hover:bg-red-700 text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
     </>
   );
 }

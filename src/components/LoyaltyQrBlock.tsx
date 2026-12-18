@@ -1,11 +1,15 @@
-import {useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   LOYALTY_THRESHOLD_EUR,
+  LoyaltySourceType,
+  QrTokenSyncState,
   buildLoyaltyRedeemUrl,
   calculateLoyaltyPoints,
-  syncQrTokenToSupabasePunti}
-  from '../services/loyaltyQrService';
+  getQrTokenSyncState,
+  subscribeQrTokenSyncStatus,
+  syncQrTokenToSupabasePunti,
+} from '../services/loyaltyQrService';
 import type { LoyaltyQrConfig } from '../types/pos';
 
 export interface QrMatrixSvgData {
@@ -48,6 +52,9 @@ interface LoyaltyQrBlockProps {
   compact?: boolean;
   thermalPrint?: boolean;
   configOverride?: LoyaltyQrConfig;
+  sourceType?: LoyaltySourceType;
+  docNumber?: string;
+  disableSync?: boolean;
 }
 
 export function LoyaltyQrBlock({
@@ -56,8 +63,44 @@ export function LoyaltyQrBlock({
   compact = false,
   thermalPrint = false,
   configOverride,
+  sourceType = 'scontrino',
+  docNumber,
+  disableSync = false,
 }: LoyaltyQrBlockProps) {
   const points = useMemo(() => calculateLoyaltyPoints(totalAmount), [totalAmount]);
+  const shouldSync = Boolean(
+    !disableSync &&
+      !configOverride &&
+      token &&
+      totalAmount >= LOYALTY_THRESHOLD_EUR &&
+      points >= 1
+  );
+
+  const [syncState, setSyncState] = useState<QrTokenSyncState | null>(() =>
+    getQrTokenSyncState(token)
+  );
+
+  useEffect(() => {
+    setSyncState(getQrTokenSyncState(token));
+    if (!token) return;
+    return subscribeQrTokenSyncStatus(() => {
+      setSyncState(getQrTokenSyncState(token));
+    });
+  }, [token]);
+
+  useEffect(() => {
+    if (!shouldSync || !token) return;
+    const current = getQrTokenSyncState(token);
+    if (!current || current.status === 'idle') {
+      void syncQrTokenToSupabasePunti({
+        token,
+        points,
+        totalEur: totalAmount,
+        sourceType,
+        docNumber,
+      });
+    }
+  }, [shouldSync, token, points, totalAmount, sourceType, docNumber]);
 
   const qrSvg = useMemo(() => {
     if (!token || totalAmount < LOYALTY_THRESHOLD_EUR || points < 1) {
@@ -66,16 +109,7 @@ export function LoyaltyQrBlock({
     const url = buildLoyaltyRedeemUrl(token, configOverride);
     return buildLoyaltyQrSvgData(url, 2);
   }, [token, totalAmount, points, configOverride]);
-  useEffect(() => {
-    if (token && totalAmount >= LOYALTY_THRESHOLD_EUR && points >= 1) {
-      syncQrTokenToSupabasePunti({
-        token,
-        points,
-        totalEur: totalAmount,
-      });
-    }
-  }, [token, totalAmount, points]);
-  
+
   if (!token || !qrSvg || totalAmount < LOYALTY_THRESHOLD_EUR || points < 1) {
     return null;
   }
@@ -116,6 +150,39 @@ export function LoyaltyQrBlock({
       <p className="text-[9px] font-mono tracking-tight text-zinc-600 break-all">
         {token}
       </p>
+
+      {shouldSync && syncState?.status === 'error' && (
+        <div
+          role="alert"
+          className="print:hidden mt-1.5 w-full rounded-lg border border-red-300 bg-red-50 px-2.5 py-2 text-left text-[11px] text-red-900 font-sans"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <p className="font-bold text-red-900">
+                Errore salvataggio QR su supabasePunti (qr_tokens)
+              </p>
+              <p className="mt-0.5 break-words text-red-800">
+                {syncState.error}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                void syncQrTokenToSupabasePunti({
+                  token,
+                  points,
+                  totalEur: totalAmount,
+                  sourceType,
+                  docNumber,
+                })
+              }
+              className="shrink-0 rounded-md border border-red-300 bg-white hover:bg-red-100 px-2 py-1 text-[10px] font-bold text-red-800 cursor-pointer"
+            >
+              Riprova
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
