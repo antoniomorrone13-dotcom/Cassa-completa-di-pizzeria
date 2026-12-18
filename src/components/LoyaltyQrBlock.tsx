@@ -4,7 +4,7 @@ import {
   LOYALTY_THRESHOLD_EUR,
   buildLoyaltyRedeemUrl,
   calculateLoyaltyPoints,
-  syncQrTokenToSupabasePunti},
+  syncQrTokenToSupabasePunti}
   from '../services/loyaltyQrService';
 import type { LoyaltyQrConfig } from '../types/pos';
 
