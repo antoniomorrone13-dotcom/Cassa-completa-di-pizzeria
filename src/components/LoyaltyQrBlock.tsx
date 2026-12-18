@@ -72,7 +72,6 @@ export function LoyaltyQrBlock({
         token,
         points,
         totalEur: totalAmount,
-        sourceType: 'scontrino',
       });
     }
   }, [token, totalAmount, points]);
