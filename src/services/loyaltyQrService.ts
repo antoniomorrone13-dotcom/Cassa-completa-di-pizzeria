@@ -557,8 +557,11 @@ export interface QrTokenSyncState {
   updatedAt: number;
 }
 
-const syncedPuntiTokensMemory = new Set<string>();
-const inFlightPuntiSyncs = new Map<string, Promise<SyncQrTokenResult>>();
+const syncedPuntiTokensMemory = new Map<string, number>();
+const inFlightPuntiSyncs = new Map<
+  string,
+  { points: number; promise: Promise<SyncQrTokenResult> }
+>();
 const qrTokenSyncStateMap = new Map<string, QrTokenSyncState>();
 const qrTokenSyncListeners = new Set<() => void>();
 let latestQrTokenSyncError: QrTokenSyncState | null = null;
@@ -616,16 +619,29 @@ const viteEnvVars =
     ? (import.meta as unknown as { env?: Record<string, string | undefined> }).env
     : undefined;
 
-function loadSyncedPuntiTokenCache(): Set<string> {
+function loadSyncedPuntiTokenCache(): Map<string, number> {
   if (typeof window === 'undefined') return syncedPuntiTokensMemory;
   try {
     const raw = window.localStorage.getItem(SYNCED_PUNTI_TOKENS_KEY);
     if (!raw) return syncedPuntiTokensMemory;
-    const arr = JSON.parse(raw) as unknown;
-    if (Array.isArray(arr)) {
-      for (const item of arr) {
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
         if (typeof item === 'string' && item.trim()) {
-          syncedPuntiTokensMemory.add(item.trim().toLowerCase());
+          const key = item.trim().toLowerCase();
+          if (!syncedPuntiTokensMemory.has(key)) {
+            syncedPuntiTokensMemory.set(key, 0);
+          }
+        }
+      }
+    } else if (parsed && typeof parsed === 'object') {
+      for (const [key, value] of Object.entries(
+        parsed as Record<string, unknown>
+      )) {
+        const cleanKey = key.trim().toLowerCase();
+        const pts = Number(value);
+        if (cleanKey && Number.isFinite(pts) && pts >= 0) {
+          syncedPuntiTokensMemory.set(cleanKey, Math.round(pts));
         }
       }
     }
@@ -635,13 +651,23 @@ function loadSyncedPuntiTokenCache(): Set<string> {
   return syncedPuntiTokensMemory;
 }
 
-function markTokenSyncedLocally(token: string): void {
+function markTokenSyncedLocally(token: string, points: number): void {
   const normalized = token.trim().toLowerCase();
-  syncedPuntiTokensMemory.add(normalized);
+  const cleanPoints = Math.max(1, Math.round(points));
+  syncedPuntiTokensMemory.set(normalized, cleanPoints);
   if (typeof window === 'undefined') return;
   try {
-    const recent = Array.from(syncedPuntiTokensMemory).slice(-400);
-    window.localStorage.setItem(SYNCED_PUNTI_TOKENS_KEY, JSON.stringify(recent));
+    const recentEntries = Array.from(syncedPuntiTokensMemory.entries()).slice(
+      -400
+    );
+    const serialized: Record<string, number> = {};
+    for (const [k, v] of recentEntries) {
+      serialized[k] = v;
+    }
+    window.localStorage.setItem(
+      SYNCED_PUNTI_TOKENS_KEY,
+      JSON.stringify(serialized)
+    );
   } catch {
     // ignore storage errors
   }
@@ -754,12 +780,25 @@ async function performClientDirectQrTokenInsert(
     }
 
     if (!insertErr) {
-      markTokenSyncedLocally(cleanToken);
+      markTokenSyncedLocally(cleanToken, points);
       return { ok: true, token: cleanToken };
     }
 
     if (insertErr.code === '23505') {
-      markTokenSyncedLocally(cleanToken);
+      const { error: updateErr } = await supabasePunti
+        .from('qr_tokens')
+        .update({ punti: points })
+        .eq('token', cleanToken)
+        .eq('usato', false);
+      if (updateErr && updateErr.code === '42501') {
+        return {
+          ok: false,
+          token: cleanToken,
+          rlsDenied: true,
+          error: formatSupabasePuntiInsertError(updateErr),
+        };
+      }
+      markTokenSyncedLocally(cleanToken, points);
       return { ok: true, token: cleanToken, alreadySynced: true };
     }
 
@@ -804,9 +843,14 @@ export async function syncQrTokenToSupabasePunti(
   }
 
   const cache = loadSyncedPuntiTokenCache();
-  if (cache.has(cleanToken)) {
+  const cachedPoints = cache.get(cleanToken);
+  if (cachedPoints !== undefined && cachedPoints === resolvedPoints) {
     const existing = qrTokenSyncStateMap.get(cleanToken);
-    if (!existing || existing.status !== 'synced') {
+    if (
+      !existing ||
+      existing.status !== 'synced' ||
+      existing.points !== resolvedPoints
+    ) {
       setQrTokenSyncState({
         status: 'synced',
         token: cleanToken,
@@ -820,9 +864,13 @@ export async function syncQrTokenToSupabasePunti(
     return { ok: true, token: cleanToken, alreadySynced: true };
   }
 
-  const existingPromise = inFlightPuntiSyncs.get(cleanToken);
-  if (existingPromise) {
-    return existingPromise;
+  const existingInFlight = inFlightPuntiSyncs.get(cleanToken);
+  if (existingInFlight) {
+    if (existingInFlight.points === resolvedPoints) {
+      return existingInFlight.promise;
+    }
+    await existingInFlight.promise.catch(() => undefined);
+    return syncQrTokenToSupabasePunti(params);
   }
 
   setQrTokenSyncState({
@@ -876,7 +924,7 @@ export async function syncQrTokenToSupabasePunti(
             error?: string;
           };
           if (response.ok && payload.ok === true) {
-            markTokenSyncedLocally(cleanToken);
+            markTokenSyncedLocally(cleanToken, resolvedPoints);
             const okRes: SyncQrTokenResult = {
               ok: true,
               token: cleanToken,
@@ -975,10 +1023,13 @@ export async function syncQrTokenToSupabasePunti(
       error: missingPasswordError,
     };
   })().finally(() => {
-    inFlightPuntiSyncs.delete(cleanToken);
+    const active = inFlightPuntiSyncs.get(cleanToken);
+    if (active && active.points === resolvedPoints) {
+      inFlightPuntiSyncs.delete(cleanToken);
+    }
   });
 
-  inFlightPuntiSyncs.set(cleanToken, task);
+  inFlightPuntiSyncs.set(cleanToken, { points: resolvedPoints, promise: task });
   return task;
 }
 

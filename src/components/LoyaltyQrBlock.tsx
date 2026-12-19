@@ -107,7 +107,11 @@ export function LoyaltyQrBlock({
   useEffect(() => {
     if (!shouldSync || !token) return;
     const current = getQrTokenSyncState(token);
-    if (!current || current.status === 'idle') {
+    if (
+      !current ||
+      current.status === 'idle' ||
+      (current.status === 'synced' && current.points !== points)
+    ) {
       void syncQrTokenToSupabasePunti({
         token,
         points,

@@ -4981,6 +4981,7 @@ export function PuntoCassaApp({
                   token={printLoyaltyToken}
                   totalAmount={printTotals.totalGross}
                   thermalPrint
+                  disableSync
                 />
 
                 <p className="text-center font-sans text-[11px] border-t border-dashed border-black pt-2 mt-2">

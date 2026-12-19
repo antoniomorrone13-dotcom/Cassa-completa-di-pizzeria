@@ -1265,9 +1265,24 @@ Regole precise per il parsing:
       }
 
       if (insertErr.code === '23505') {
+        const { error: updateErr } = await auth.client
+          .from('qr_tokens')
+          .update({ punti })
+          .eq('token', rawToken)
+          .eq('usato', false);
+        if (updateErr && updateErr.code === '42501') {
+          return res.status(403).json({
+            ok: false,
+            code: 'RLS_DENIED',
+            authenticatedAs: auth.email,
+            userId: auth.userId,
+            error: `Permesso RLS negato su UPDATE qr_tokens per ${auth.email}: ${updateErr.message}`,
+          });
+        }
         return res.json({
           ok: true,
           alreadyExists: true,
+          updated: !updateErr,
           token: rawToken,
           punti,
         });
