@@ -18,6 +18,7 @@ import {
   DispatchResult,
   sendCorrispettiviClosureToRt,
 } from './services/hardwareBridge';
+import { resolveNormalizedLoyaltyQrConfig } from './services/loyaltyQrService';
 import {
   closeCashSessionInSupabase,
   fetchCashSessionsFromSupabase,
@@ -75,10 +76,7 @@ function loadStartupStoreSettings(): StoreSettings {
           ...(saved.connections?.posCreditCard || {}),
         },
       },
-      loyaltyQr: {
-        ...DEFAULT_STORE_SETTINGS.loyaltyQr!,
-        ...(saved.loyaltyQr || {}),
-      },
+      loyaltyQr: resolveNormalizedLoyaltyQrConfig(saved.loyaltyQr),
     };
   } catch {
     return DEFAULT_STORE_SETTINGS;

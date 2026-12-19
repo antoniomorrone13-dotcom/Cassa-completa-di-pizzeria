@@ -321,14 +321,70 @@ export function getLoyaltyPublicBaseUrl(): string {
 const STORE_SETTINGS_STORAGE_KEY = 'fornobanco_settings_v1';
 const SYNCED_PUNTI_TOKENS_KEY = 'fornobanco_synced_punti_tokens_v1';
 
+export const DEFAULT_EXTERNAL_PUNTI_APP_URL = 'https://pizzapunti.ai.studio/';
+export const DEFAULT_LOYALTY_QR_QUERY_PARAM = 'token';
+
 export const DEFAULT_LOYALTY_QR_CONFIG: LoyaltyQrConfig = {
-  mode: 'token-only',
-  externalAppUrl: '',
-  queryParamName: 'loyalty',
+  mode: 'external-url',
+  externalAppUrl: DEFAULT_EXTERNAL_PUNTI_APP_URL,
+  queryParamName: DEFAULT_LOYALTY_QR_QUERY_PARAM,
   customTemplate: '',
   puntiEmail: DEFAULT_SUPABASE_PUNTI_EMAIL,
   puntiPassword: '',
 };
+
+export function resolveNormalizedLoyaltyQrConfig(
+  cfg?: Partial<LoyaltyQrConfig> | null
+): LoyaltyQrConfig {
+  if (!cfg || typeof cfg !== 'object') {
+    return { ...DEFAULT_LOYALTY_QR_CONFIG };
+  }
+  const validModes: LoyaltyQrTargetMode[] = [
+    'external-url',
+    'custom-template',
+    'token-only',
+    'json',
+  ];
+  const rawExternalUrl =
+    typeof cfg.externalAppUrl === 'string' ? cfg.externalAppUrl.trim() : '';
+  const rawCustomTemplate =
+    typeof cfg.customTemplate === 'string' ? cfg.customTemplate.trim() : '';
+  const rawMode = validModes.includes(cfg.mode as LoyaltyQrTargetMode)
+    ? (cfg.mode as LoyaltyQrTargetMode)
+    : DEFAULT_LOYALTY_QR_CONFIG.mode;
+
+  const isLegacyUnconfiguredDefault =
+    rawMode === 'token-only' && !rawExternalUrl && !rawCustomTemplate;
+
+  const mode: LoyaltyQrTargetMode = isLegacyUnconfiguredDefault
+    ? 'external-url'
+    : rawMode;
+
+  const externalAppUrl =
+    mode === 'external-url' && !rawExternalUrl
+      ? DEFAULT_EXTERNAL_PUNTI_APP_URL
+      : rawExternalUrl;
+
+  const rawParam =
+    typeof cfg.queryParamName === 'string' ? cfg.queryParamName.trim() : '';
+  const queryParamName =
+    isLegacyUnconfiguredDefault && (!rawParam || rawParam === 'loyalty')
+      ? DEFAULT_LOYALTY_QR_QUERY_PARAM
+      : rawParam || DEFAULT_LOYALTY_QR_QUERY_PARAM;
+
+  return {
+    mode,
+    externalAppUrl,
+    queryParamName,
+    customTemplate: rawCustomTemplate,
+    puntiEmail:
+      typeof cfg.puntiEmail === 'string' && cfg.puntiEmail.trim()
+        ? cfg.puntiEmail.trim()
+        : DEFAULT_SUPABASE_PUNTI_EMAIL,
+    puntiPassword:
+      typeof cfg.puntiPassword === 'string' ? cfg.puntiPassword : '',
+  };
+}
 
 export function loadStoredLoyaltyQrConfig(): LoyaltyQrConfig {
   if (typeof window === 'undefined') return DEFAULT_LOYALTY_QR_CONFIG;
@@ -336,34 +392,7 @@ export function loadStoredLoyaltyQrConfig(): LoyaltyQrConfig {
     const raw = window.localStorage.getItem(STORE_SETTINGS_STORAGE_KEY);
     if (!raw) return DEFAULT_LOYALTY_QR_CONFIG;
     const parsed = JSON.parse(raw) as { loyaltyQr?: Partial<LoyaltyQrConfig> };
-    const cfg = parsed?.loyaltyQr;
-    if (!cfg || typeof cfg !== 'object') return DEFAULT_LOYALTY_QR_CONFIG;
-    const validModes: LoyaltyQrTargetMode[] = [
-      'external-url',
-      'custom-template',
-      'token-only',
-      'json',
-    ];
-    const mode = validModes.includes(cfg.mode as LoyaltyQrTargetMode)
-      ? (cfg.mode as LoyaltyQrTargetMode)
-      : DEFAULT_LOYALTY_QR_CONFIG.mode;
-    return {
-      mode,
-      externalAppUrl:
-        typeof cfg.externalAppUrl === 'string' ? cfg.externalAppUrl : '',
-      queryParamName:
-        typeof cfg.queryParamName === 'string' && cfg.queryParamName.trim()
-          ? cfg.queryParamName.trim()
-          : 'loyalty',
-      customTemplate:
-        typeof cfg.customTemplate === 'string' ? cfg.customTemplate : '',
-      puntiEmail:
-        typeof cfg.puntiEmail === 'string' && cfg.puntiEmail.trim()
-          ? cfg.puntiEmail.trim()
-          : DEFAULT_SUPABASE_PUNTI_EMAIL,
-      puntiPassword:
-        typeof cfg.puntiPassword === 'string' ? cfg.puntiPassword : '',
-    };
+    return resolveNormalizedLoyaltyQrConfig(parsed?.loyaltyQr);
   } catch {
     return DEFAULT_LOYALTY_QR_CONFIG;
   }
@@ -394,7 +423,7 @@ function appendQueryParamToUrl(
   token: string
 ): string {
   const cleanUrl = rawUrl.trim();
-  const cleanParam = paramName.trim() || 'loyalty';
+  const cleanParam = paramName.trim() || DEFAULT_LOYALTY_QR_QUERY_PARAM;
   try {
     const url = new URL(cleanUrl);
     url.searchParams.set(cleanParam, token);
@@ -427,7 +456,11 @@ export function buildLoyaltyRedeemUrl(
   }
 
   if (config.mode === 'custom-template') {
-    const tpl = (config.customTemplate || config.externalAppUrl || '').trim();
+    const tpl = (
+      config.customTemplate ||
+      config.externalAppUrl ||
+      DEFAULT_EXTERNAL_PUNTI_APP_URL
+    ).trim();
     if (!tpl) {
       return token;
     }
@@ -436,12 +469,14 @@ export function buildLoyaltyRedeemUrl(
     }
     return appendQueryParamToUrl(
       tpl,
-      config.queryParamName || 'loyalty',
+      config.queryParamName || DEFAULT_LOYALTY_QR_QUERY_PARAM,
       token
     );
   }
 
-  const extUrl = (config.externalAppUrl || '').trim();
+  const extUrl = (
+    config.externalAppUrl || DEFAULT_EXTERNAL_PUNTI_APP_URL
+  ).trim();
   if (!extUrl) {
     return token;
   }
@@ -450,7 +485,7 @@ export function buildLoyaltyRedeemUrl(
   }
   return appendQueryParamToUrl(
     extUrl,
-    config.queryParamName || 'loyalty',
+    config.queryParamName || DEFAULT_LOYALTY_QR_QUERY_PARAM,
     token
   );
 }

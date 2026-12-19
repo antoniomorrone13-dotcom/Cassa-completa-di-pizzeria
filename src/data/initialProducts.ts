@@ -70,9 +70,9 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   },
   connections: DEFAULT_HARDWARE_CONNECTIONS,
   loyaltyQr: {
-    mode: 'token-only',
-    externalAppUrl: '',
-    queryParamName: 'loyalty',
+    mode: 'external-url',
+    externalAppUrl: 'https://pizzapunti.ai.studio/',
+    queryParamName: 'token',
     customTemplate: '',
     puntiEmail: 'panificiosanmarcosnc@libero.it',
     puntiPassword: '',

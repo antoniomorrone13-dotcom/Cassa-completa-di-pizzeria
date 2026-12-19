@@ -115,6 +115,7 @@ import {
   clearLatestQrTokenSyncError,
   ensureLoyaltyTokenForAmount,
   getLatestQrTokenSyncError,
+  resolveNormalizedLoyaltyQrConfig,
   subscribeQrTokenSyncStatus,
   syncQrTokenToSupabasePunti,
 } from '../services/loyaltyQrService';
@@ -491,10 +492,7 @@ export function PuntoCassaApp({
           ...(saved.connections?.posCreditCard || {}),
         },
       },
-      loyaltyQr: {
-        ...DEFAULT_STORE_SETTINGS.loyaltyQr!,
-        ...(saved.loyaltyQr || {}),
-      },
+      loyaltyQr: resolveNormalizedLoyaltyQrConfig(saved.loyaltyQr),
     };
   });
 
@@ -1113,54 +1111,57 @@ export function PuntoCassaApp({
     totals2.subtotalGross
   );
 
-  const [draftReceiptLoyalty, setDraftReceiptLoyalty] = useState<{
-    1?: string;
-    2?: string;
-  }>({});
-  const [draftComandaLoyalty, setDraftComandaLoyalty] = useState<{
+  const [draftOrderLoyalty, setDraftOrderLoyalty] = useState<{
     1?: string;
     2?: string;
   }>({});
 
-  useEffect(() => {
-    setDraftReceiptLoyalty((prev) => {
-      const next1 = ensureLoyaltyTokenForAmount(
-        prev[1],
-        'scontrino',
-        totals.totalGross
-      ).token;
-      const next2 = ensureLoyaltyTokenForAmount(
-        prev[2],
-        'scontrino',
-        totals2.totalGross
-      ).token;
-      if (prev[1] === next1 && prev[2] === next2) return prev;
-      return { 1: next1, 2: next2 };
-    });
-  }, [totals.totalGross, totals2.totalGross]);
+  const loadedComandaToken1 = useMemo(
+    () =>
+      activeLoadedComande.find((c) => Boolean(c.loyaltyQrToken))
+        ?.loyaltyQrToken,
+    [activeLoadedComande]
+  );
+  const loadedComandaToken2 = useMemo(
+    () =>
+      activeLoadedComande2.find((c) => Boolean(c.loyaltyQrToken))
+        ?.loyaltyQrToken,
+    [activeLoadedComande2]
+  );
 
   useEffect(() => {
-    setDraftComandaLoyalty((prev) => {
-      const seed1 = primaryComandaMeta?.loyaltyQrToken ?? prev[1];
-      const seed2 = primaryComandaMeta2?.loyaltyQrToken ?? prev[2];
-      const next1 = ensureLoyaltyTokenForAmount(
-        seed1,
-        'comanda',
-        resolvedComandaTotal
-      ).token;
-      const next2 = ensureLoyaltyTokenForAmount(
-        seed2,
-        'comanda',
+    setDraftOrderLoyalty((prev) => {
+      const effectiveTotal1 = Math.max(totals.totalGross, resolvedComandaTotal);
+      const effectiveTotal2 = Math.max(
+        totals2.totalGross,
         resolvedComandaTotal2
-      ).token;
+      );
+      const seed1 = loadedComandaToken1 ?? prev[1];
+      const seed2 = loadedComandaToken2 ?? prev[2];
+      const next1 =
+        cart.length === 0 && activeLoadedComande.length === 0
+          ? undefined
+          : ensureLoyaltyTokenForAmount(seed1, 'scontrino', effectiveTotal1)
+              .token;
+      const next2 =
+        cart2.length === 0 && activeLoadedComande2.length === 0
+          ? undefined
+          : ensureLoyaltyTokenForAmount(seed2, 'scontrino', effectiveTotal2)
+              .token;
       if (prev[1] === next1 && prev[2] === next2) return prev;
       return { 1: next1, 2: next2 };
     });
   }, [
+    cart.length,
+    cart2.length,
+    activeLoadedComande.length,
+    activeLoadedComande2.length,
+    totals.totalGross,
+    totals2.totalGross,
     resolvedComandaTotal,
     resolvedComandaTotal2,
-    primaryComandaMeta?.loyaltyQrToken,
-    primaryComandaMeta2?.loyaltyQrToken,
+    loadedComandaToken1,
+    loadedComandaToken2,
   ]);
 
   const dispatchClosedComandaPrint = useCallback(
@@ -1312,9 +1313,11 @@ export function PuntoCassaApp({
         )
       );
       if (transferLoyalty.token) {
-        setDraftComandaLoyalty((prev) => ({
+        setDraftOrderLoyalty((prev) => ({
           ...prev,
-          [targetStation]: transferLoyalty.token,
+          [targetStation]: prev[targetStation] && !targetOrder.loyaltyQrToken && !comanda.loyaltyQrToken
+            ? prev[targetStation]
+            : transferLoyalty.token,
         }));
       }
 
@@ -1642,8 +1645,7 @@ export function PuntoCassaApp({
     setStationCart(station, []);
     setStationDiscount(station, null);
     setStationComandeMeta(station, {});
-    setDraftReceiptLoyalty((prev) => ({ ...prev, [station]: undefined }));
-    setDraftComandaLoyalty((prev) => ({ ...prev, [station]: undefined }));
+    setDraftOrderLoyalty((prev) => ({ ...prev, [station]: undefined }));
   };
 
   const handleAddCustomPriceItem = (
@@ -1721,13 +1723,19 @@ export function PuntoCassaApp({
       station === 1 ? nextProgressiveNumber : station2ProgressivePreview;
 
     if (targetCart.length === 0 || comandaPrintingStation !== null) return;
-    const comandaLoyalty = ensureLoyaltyTokenForAmount(
-      draftComandaLoyalty[station] ?? targetMeta?.loyaltyQrToken,
-      'comanda',
-      targetOrderTotal
+    const stationLoadedToken =
+      station === 1 ? loadedComandaToken1 : loadedComandaToken2;
+    const effectiveComandaTotal = Math.max(
+      targetOrderTotal,
+      targetTotals.totalGross
     );
-    if (comandaLoyalty.token !== draftComandaLoyalty[station]) {
-      setDraftComandaLoyalty((prev) => ({
+    const comandaLoyalty = ensureLoyaltyTokenForAmount(
+      stationLoadedToken ?? targetMeta?.loyaltyQrToken ?? draftOrderLoyalty[station],
+      'comanda',
+      effectiveComandaTotal
+    );
+    if (comandaLoyalty.token !== draftOrderLoyalty[station]) {
+      setDraftOrderLoyalty((prev) => ({
         ...prev,
         [station]: comandaLoyalty.token,
       }));
@@ -1800,7 +1808,9 @@ export function PuntoCassaApp({
     const targetCart = station === 1 ? cart : cart2;
     if (targetCart.length === 0) return;
     const targetTotals = station === 1 ? totals : totals2;
-    const targetLoyaltyToken = draftReceiptLoyalty[station];
+    const targetLoyaltyToken =
+      (station === 1 ? loadedComandaToken1 : loadedComandaToken2) ??
+      draftOrderLoyalty[station];
     if (
       targetLoyaltyToken &&
       targetTotals.totalGross >= LOYALTY_THRESHOLD_EUR
@@ -2066,8 +2076,7 @@ export function PuntoCassaApp({
       setStationCart(targetStation, []);
       setStationDiscount(targetStation, null);
       setStationComandeMeta(targetStation, {});
-      setDraftReceiptLoyalty((prev) => ({ ...prev, [targetStation]: undefined }));
-      setDraftComandaLoyalty((prev) => ({ ...prev, [targetStation]: undefined }));
+      setDraftOrderLoyalty((prev) => ({ ...prev, [targetStation]: undefined }));
       setIsCashOpen(false);
       setMobileCartOpen(false);
       setPendingDispatchJob(null);
@@ -2136,8 +2145,10 @@ export function PuntoCassaApp({
         ? codiceLotteria.trim().toUpperCase()
         : undefined;
 
+    const stationLoadedToken =
+      station === 1 ? loadedComandaToken1 : loadedComandaToken2;
     const ensuredLoyalty = ensureLoyaltyTokenForAmount(
-      draftReceiptLoyalty[station],
+      stationLoadedToken ?? draftOrderLoyalty[station],
       'scontrino',
       stationTotals.totalGross
     );
@@ -2689,6 +2700,18 @@ export function PuntoCassaApp({
           notes: ci.notes,
         }));
 
+        const scannedLoyalty = ensureLoyaltyTokenForAmount(
+          comanda.loyaltyQrToken,
+          'comanda',
+          comanda.total
+        );
+        if (scannedLoyalty.token) {
+          setDraftOrderLoyalty((prev) => ({
+            ...prev,
+            [targetStation]: scannedLoyalty.token,
+          }));
+        }
+
         setStationCart(targetStation, (prev) => [...prev, ...newLines]);
         setStationComandeMeta(targetStation, (prev) => ({
           ...prev,
@@ -2701,8 +2724,11 @@ export function PuntoCassaApp({
             pickupTime: comanda.pickupTime,
             customerName: comanda.customerName,
             total: comanda.total,
-            loyaltyQrToken: comanda.loyaltyQrToken,
-            loyaltyPoints: comanda.loyaltyPoints,
+            loyaltyQrToken: scannedLoyalty.token,
+            loyaltyPoints:
+              scannedLoyalty.points > 0
+                ? scannedLoyalty.points
+                : comanda.loyaltyPoints,
           },
         }));
 
@@ -4608,8 +4634,8 @@ export function PuntoCassaApp({
         loyaltyQrToken={
           comandaModalPayload?.loyaltyQrToken ??
           (comandaModalStation === 1
-            ? (draftComandaLoyalty[1] ?? primaryComandaMeta?.loyaltyQrToken)
-            : (draftComandaLoyalty[2] ?? primaryComandaMeta2?.loyaltyQrToken))
+            ? (loadedComandaToken1 ?? draftOrderLoyalty[1])
+            : (loadedComandaToken2 ?? draftOrderLoyalty[2]))
         }
         initialFeedback={comandaModalInitialFeedback}
         autoSystemPrint={comandaModalAutoSystemPrint}
@@ -4807,8 +4833,8 @@ export function PuntoCassaApp({
             printPreviewStation === 1 ? resolvedComandaTotal : resolvedComandaTotal2;
           const printLoyaltyToken =
             printPreviewStation === 1
-              ? draftReceiptLoyalty[1]
-              : draftReceiptLoyalty[2];
+              ? (loadedComandaToken1 ?? draftOrderLoyalty[1])
+              : (loadedComandaToken2 ?? draftOrderLoyalty[2]);
 
           return (
             <div className="pos-print-active-receipt">

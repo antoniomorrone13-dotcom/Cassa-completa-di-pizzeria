@@ -66,7 +66,9 @@ import {
   saveArubaSdiSettings,
 } from '../services/fatturaPaService';
 import {
+  DEFAULT_EXTERNAL_PUNTI_APP_URL,
   DEFAULT_LOYALTY_QR_CONFIG,
+  DEFAULT_LOYALTY_QR_QUERY_PARAM,
   TestSupabasePuntiResult,
   buildLoyaltyRedeemUrl,
   getLoyaltyPublicBaseUrl,
@@ -297,10 +299,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleSaveLoyaltyQrConfig = (e: React.FormEvent) => {
     e.preventDefault();
+    const rawExtUrl = (loyaltyQrDraft.externalAppUrl || '').trim();
     const cleaned: LoyaltyQrConfig = {
       mode: loyaltyQrDraft.mode,
-      externalAppUrl: (loyaltyQrDraft.externalAppUrl || '').trim(),
-      queryParamName: (loyaltyQrDraft.queryParamName || 'loyalty').trim() || 'loyalty',
+      externalAppUrl:
+        loyaltyQrDraft.mode === 'external-url' && !rawExtUrl
+          ? DEFAULT_EXTERNAL_PUNTI_APP_URL
+          : rawExtUrl,
+      queryParamName:
+        (loyaltyQrDraft.queryParamName || DEFAULT_LOYALTY_QR_QUERY_PARAM).trim() ||
+        DEFAULT_LOYALTY_QR_QUERY_PARAM,
       customTemplate: (loyaltyQrDraft.customTemplate || '').trim(),
       puntiEmail:
         (loyaltyQrDraft.puntiEmail || '').trim() || DEFAULT_SUPABASE_PUNTI_EMAIL,
@@ -321,10 +329,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       loyaltyQrDraft.puntiPassword
     );
     if (res.ok && loyaltyQrDraft.puntiPassword?.trim()) {
+      const rawExtUrl = (loyaltyQrDraft.externalAppUrl || '').trim();
       const cleaned: LoyaltyQrConfig = {
         mode: loyaltyQrDraft.mode,
-        externalAppUrl: (loyaltyQrDraft.externalAppUrl || '').trim(),
-        queryParamName: (loyaltyQrDraft.queryParamName || 'loyalty').trim() || 'loyalty',
+        externalAppUrl:
+          loyaltyQrDraft.mode === 'external-url' && !rawExtUrl
+            ? DEFAULT_EXTERNAL_PUNTI_APP_URL
+            : rawExtUrl,
+        queryParamName:
+          (loyaltyQrDraft.queryParamName || DEFAULT_LOYALTY_QR_QUERY_PARAM).trim() ||
+          DEFAULT_LOYALTY_QR_QUERY_PARAM,
         customTemplate: (loyaltyQrDraft.customTemplate || '').trim(),
         puntiEmail:
           (loyaltyQrDraft.puntiEmail || '').trim() || DEFAULT_SUPABASE_PUNTI_EMAIL,
@@ -1925,11 +1939,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   }
                   className="w-full h-11 px-3.5 rounded-xl border border-stone-300 bg-white text-xs sm:text-sm font-semibold text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
                 >
-                  <option value="token-only">
-                    UUID v4 singolo (consigliato per supabasePunti / app esterna)
-                  </option>
                   <option value="external-url">
-                    Link App Esterna (es. https://tua-app.it/?loyalty=UUID)
+                    Link App Esterna (https://pizzapunti.ai.studio/?token=UUID)
+                  </option>
+                  <option value="token-only">
+                    UUID v4 singolo (solo testo codice)
                   </option>
                   <option value="custom-template">
                     Template URL / Deep Link Personalizzato
@@ -1959,7 +1973,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           externalAppUrl: e.target.value,
                         }))
                       }
-                      placeholder="https://mia-app-esterna.it/punti"
+                      placeholder="https://pizzapunti.ai.studio/"
                       className="w-full h-11 px-3.5 rounded-xl border border-stone-300 font-mono-num text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
                     />
                   </div>
@@ -1968,19 +1982,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       htmlFor="loyalty-query-param-input"
                       className="block text-xs font-semibold text-stone-600 mb-1"
                     >
-                      Nome parametro URL (predefinito: loyalty)
+                      Nome parametro URL (predefinito: token)
                     </label>
                     <input
                       id="loyalty-query-param-input"
                       type="text"
-                      value={loyaltyQrDraft.queryParamName ?? 'loyalty'}
+                      value={
+                        loyaltyQrDraft.queryParamName ?? DEFAULT_LOYALTY_QR_QUERY_PARAM
+                      }
                       onChange={(e) =>
                         updateLoyaltyQrDraft((prev) => ({
                           ...prev,
                           queryParamName: e.target.value,
                         }))
                       }
-                      placeholder="loyalty"
+                      placeholder="token"
                       className="w-full h-10 px-3.5 rounded-xl border border-stone-300 font-mono-num text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-orange-600"
                     />
                   </div>
