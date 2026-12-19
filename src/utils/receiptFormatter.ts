@@ -192,15 +192,33 @@ export function buildPrintableReceiptHtml(receipt: OrderReceipt): string {
     receipt.total >= LOYALTY_THRESHOLD_EUR
       ? calculateLoyaltyPoints(receipt.total)
       : 0;
+  const loyaltyUrl =
+    htmlLoyaltyPoints > 0 && receipt.loyaltyQrToken
+      ? buildLoyaltyRedeemUrl(receipt.loyaltyQrToken)
+      : '';
+  const isLoyaltyHttpUrl = /^https?:\/\//i.test(loyaltyUrl);
+  let loyaltyHost = '';
+  if (isLoyaltyHttpUrl) {
+    try {
+      loyaltyHost = new URL(loyaltyUrl).host;
+    } catch {
+      loyaltyHost = '';
+    }
+  }
   const loyaltySectionHtml =
     htmlLoyaltyPoints > 0 && receipt.loyaltyQrToken
       ? `<div class="divider"></div>
   <div class="center" style="margin-top: 6px;">
     <div style="font-size:11px;font-weight:bold;margin-bottom:4px;">RACCOLTA PUNTI &middot; +${htmlLoyaltyPoints} ${htmlLoyaltyPoints === 1 ? 'PUNTO' : 'PUNTI'}</div>
-    <div style="display:inline-block;padding:4px;border:1px solid #000;background:#fff;">
-      ${buildLoyaltyQrSvgMarkup(buildLoyaltyRedeemUrl(receipt.loyaltyQrToken), 132)}
+    <div style="display:inline-block;padding:6px;border:1px solid #000;background:#fff;">
+      ${
+        isLoyaltyHttpUrl
+          ? `<a href="${escapeHtml(loyaltyUrl)}" target="_blank" rel="noopener noreferrer" style="display:block;">${buildLoyaltyQrSvgMarkup(loyaltyUrl, 148)}</a>`
+          : buildLoyaltyQrSvgMarkup(loyaltyUrl, 148)
+      }
     </div>
     <div style="font-size:10px;margin-top:4px;">1 punto ogni 20&euro; di spesa &middot; QR valido 1 sola volta</div>
+    ${loyaltyHost ? `<div style="font-size:10px;font-weight:bold;">${escapeHtml(loyaltyHost)}</div>` : ''}
     <div style="font-size:9px;word-break:break-all;">${escapeHtml(receipt.loyaltyQrToken)}</div>
   </div>`
       : '';

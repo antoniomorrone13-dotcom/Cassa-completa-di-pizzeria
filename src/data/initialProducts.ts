@@ -76,6 +76,7 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
     customTemplate: '',
     puntiEmail: 'panificiosanmarcosnc@libero.it',
     puntiPassword: '',
+    configVersion: 2,
   },
 };
 

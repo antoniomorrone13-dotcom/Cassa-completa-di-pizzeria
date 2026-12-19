@@ -67,11 +67,14 @@ import {
 } from '../services/fatturaPaService';
 import {
   DEFAULT_EXTERNAL_PUNTI_APP_URL,
-  DEFAULT_LOYALTY_QR_CONFIG,
   DEFAULT_LOYALTY_QR_QUERY_PARAM,
+  LOYALTY_QR_CONFIG_VERSION,
   TestSupabasePuntiResult,
   buildLoyaltyRedeemUrl,
   getLoyaltyPublicBaseUrl,
+  normalizeExternalUrlWithProtocol,
+  notifyLoyaltyQrConfigUpdated,
+  resolveNormalizedLoyaltyQrConfig,
   testSupabasePuntiConnection,
 } from '../services/loyaltyQrService';
 import {
@@ -280,27 +283,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     'verify' | 'redeem' | 'rls-sql' | null
   >(null);
 
-  const loyaltyQrDraft: LoyaltyQrConfig = {
-    ...DEFAULT_LOYALTY_QR_CONFIG,
-    ...(storeDraft.loyaltyQr || {}),
-  };
+  const loyaltyQrDraft: LoyaltyQrConfig = resolveNormalizedLoyaltyQrConfig(
+    storeDraft.loyaltyQr
+  );
 
   const updateLoyaltyQrDraft = (
     updater: (prev: LoyaltyQrConfig) => LoyaltyQrConfig
   ) => {
     setStoreDraft((prev) => ({
       ...prev,
-      loyaltyQr: updater({
-        ...DEFAULT_LOYALTY_QR_CONFIG,
-        ...(prev.loyaltyQr || {}),
-      }),
+      loyaltyQr: updater(resolveNormalizedLoyaltyQrConfig(prev.loyaltyQr)),
     }));
   };
 
-  const handleSaveLoyaltyQrConfig = (e: React.FormEvent) => {
-    e.preventDefault();
-    const rawExtUrl = (loyaltyQrDraft.externalAppUrl || '').trim();
-    const cleaned: LoyaltyQrConfig = {
+  const buildCleanedLoyaltyQrConfig = (): LoyaltyQrConfig => {
+    const rawExtUrl = normalizeExternalUrlWithProtocol(
+      loyaltyQrDraft.externalAppUrl || ''
+    );
+    return {
       mode: loyaltyQrDraft.mode,
       externalAppUrl:
         loyaltyQrDraft.mode === 'external-url' && !rawExtUrl
@@ -313,11 +313,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       puntiEmail:
         (loyaltyQrDraft.puntiEmail || '').trim() || DEFAULT_SUPABASE_PUNTI_EMAIL,
       puntiPassword: loyaltyQrDraft.puntiPassword || '',
+      configVersion: LOYALTY_QR_CONFIG_VERSION,
     };
+  };
+
+  const handleSaveLoyaltyQrConfig = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = buildCleanedLoyaltyQrConfig();
     onUpdateStoreSettings({
       ...storeSettings,
       loyaltyQr: cleaned,
     });
+    notifyLoyaltyQrConfigUpdated();
     setLoyaltyQrSavedFeedback(true);
     window.setTimeout(() => setLoyaltyQrSavedFeedback(false), 2000);
   };
@@ -329,25 +336,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       loyaltyQrDraft.puntiPassword
     );
     if (res.ok && loyaltyQrDraft.puntiPassword?.trim()) {
-      const rawExtUrl = (loyaltyQrDraft.externalAppUrl || '').trim();
-      const cleaned: LoyaltyQrConfig = {
-        mode: loyaltyQrDraft.mode,
-        externalAppUrl:
-          loyaltyQrDraft.mode === 'external-url' && !rawExtUrl
-            ? DEFAULT_EXTERNAL_PUNTI_APP_URL
-            : rawExtUrl,
-        queryParamName:
-          (loyaltyQrDraft.queryParamName || DEFAULT_LOYALTY_QR_QUERY_PARAM).trim() ||
-          DEFAULT_LOYALTY_QR_QUERY_PARAM,
-        customTemplate: (loyaltyQrDraft.customTemplate || '').trim(),
-        puntiEmail:
-          (loyaltyQrDraft.puntiEmail || '').trim() || DEFAULT_SUPABASE_PUNTI_EMAIL,
-        puntiPassword: loyaltyQrDraft.puntiPassword,
-      };
+      const cleaned = buildCleanedLoyaltyQrConfig();
       onUpdateStoreSettings({
         ...storeSettings,
         loyaltyQr: cleaned,
       });
+      notifyLoyaltyQrConfigUpdated();
     }
     setPuntiTestResult(res);
     setPuntiTesting(false);

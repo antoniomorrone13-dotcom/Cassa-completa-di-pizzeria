@@ -323,6 +323,9 @@ const SYNCED_PUNTI_TOKENS_KEY = 'fornobanco_synced_punti_tokens_v1';
 
 export const DEFAULT_EXTERNAL_PUNTI_APP_URL = 'https://pizzapunti.ai.studio/';
 export const DEFAULT_LOYALTY_QR_QUERY_PARAM = 'token';
+export const LOYALTY_QR_CONFIG_VERSION = 2;
+export const LOYALTY_QR_CONFIG_UPDATED_EVENT =
+  'fornobanco_loyalty_qr_config_updated';
 
 export const DEFAULT_LOYALTY_QR_CONFIG: LoyaltyQrConfig = {
   mode: 'external-url',
@@ -331,7 +334,22 @@ export const DEFAULT_LOYALTY_QR_CONFIG: LoyaltyQrConfig = {
   customTemplate: '',
   puntiEmail: DEFAULT_SUPABASE_PUNTI_EMAIL,
   puntiPassword: '',
+  configVersion: LOYALTY_QR_CONFIG_VERSION,
 };
+
+export function normalizeExternalUrlWithProtocol(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+    return trimmed;
+  }
+  return `https://${trimmed.replace(/^\/+/, '')}`;
+}
+
+export function notifyLoyaltyQrConfigUpdated(): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(LOYALTY_QR_CONFIG_UPDATED_EVENT));
+}
 
 export function resolveNormalizedLoyaltyQrConfig(
   cfg?: Partial<LoyaltyQrConfig> | null
@@ -346,19 +364,21 @@ export function resolveNormalizedLoyaltyQrConfig(
     'json',
   ];
   const rawExternalUrl =
-    typeof cfg.externalAppUrl === 'string' ? cfg.externalAppUrl.trim() : '';
+    typeof cfg.externalAppUrl === 'string'
+      ? normalizeExternalUrlWithProtocol(cfg.externalAppUrl)
+      : '';
   const rawCustomTemplate =
     typeof cfg.customTemplate === 'string' ? cfg.customTemplate.trim() : '';
   const rawMode = validModes.includes(cfg.mode as LoyaltyQrTargetMode)
     ? (cfg.mode as LoyaltyQrTargetMode)
     : DEFAULT_LOYALTY_QR_CONFIG.mode;
+  const savedVersion =
+    typeof cfg.configVersion === 'number' ? cfg.configVersion : 0;
 
-  const isLegacyUnconfiguredDefault =
-    rawMode === 'token-only' && !rawExternalUrl && !rawCustomTemplate;
+  const isLegacyTokenOnly =
+    rawMode === 'token-only' && savedVersion < LOYALTY_QR_CONFIG_VERSION;
 
-  const mode: LoyaltyQrTargetMode = isLegacyUnconfiguredDefault
-    ? 'external-url'
-    : rawMode;
+  const mode: LoyaltyQrTargetMode = isLegacyTokenOnly ? 'external-url' : rawMode;
 
   const externalAppUrl =
     mode === 'external-url' && !rawExternalUrl
@@ -368,7 +388,7 @@ export function resolveNormalizedLoyaltyQrConfig(
   const rawParam =
     typeof cfg.queryParamName === 'string' ? cfg.queryParamName.trim() : '';
   const queryParamName =
-    isLegacyUnconfiguredDefault && (!rawParam || rawParam === 'loyalty')
+    isLegacyTokenOnly && (!rawParam || rawParam === 'loyalty')
       ? DEFAULT_LOYALTY_QR_QUERY_PARAM
       : rawParam || DEFAULT_LOYALTY_QR_QUERY_PARAM;
 
@@ -383,6 +403,9 @@ export function resolveNormalizedLoyaltyQrConfig(
         : DEFAULT_SUPABASE_PUNTI_EMAIL,
     puntiPassword:
       typeof cfg.puntiPassword === 'string' ? cfg.puntiPassword : '',
+    configVersion: savedVersion >= LOYALTY_QR_CONFIG_VERSION
+      ? savedVersion
+      : LOYALTY_QR_CONFIG_VERSION,
   };
 }
 
@@ -422,7 +445,7 @@ function appendQueryParamToUrl(
   paramName: string,
   token: string
 ): string {
-  const cleanUrl = rawUrl.trim();
+  const cleanUrl = normalizeExternalUrlWithProtocol(rawUrl);
   const cleanParam = paramName.trim() || DEFAULT_LOYALTY_QR_QUERY_PARAM;
   try {
     const url = new URL(cleanUrl);
@@ -438,7 +461,13 @@ export function buildLoyaltyRedeemUrl(
   token: string,
   overrideConfig?: LoyaltyQrConfig
 ): string {
-  const config = overrideConfig ?? loadStoredLoyaltyQrConfig();
+  const config = overrideConfig
+    ? resolveNormalizedLoyaltyQrConfig({
+        ...overrideConfig,
+        configVersion:
+          overrideConfig.configVersion ?? LOYALTY_QR_CONFIG_VERSION,
+      })
+    : loadStoredLoyaltyQrConfig();
   const parsed = parseLoyaltyToken(token);
 
   if (config.mode === 'token-only') {
@@ -465,7 +494,11 @@ export function buildLoyaltyRedeemUrl(
       return token;
     }
     if (/\{(token|points|punti|total|totale|totalCents|source)\}/i.test(tpl)) {
-      return applyLoyaltyTemplate(tpl, token, parsed);
+      return applyLoyaltyTemplate(
+        normalizeExternalUrlWithProtocol(tpl),
+        token,
+        parsed
+      );
     }
     return appendQueryParamToUrl(
       tpl,
@@ -481,7 +514,11 @@ export function buildLoyaltyRedeemUrl(
     return token;
   }
   if (/\{(token|points|punti|total|totale|totalCents|source)\}/i.test(extUrl)) {
-    return applyLoyaltyTemplate(extUrl, token, parsed);
+    return applyLoyaltyTemplate(
+      normalizeExternalUrlWithProtocol(extUrl),
+      token,
+      parsed
+    );
   }
   return appendQueryParamToUrl(
     extUrl,

@@ -2896,8 +2896,8 @@ export async function renderComandaThermalPng(
     try {
       const qrCanvas = document.createElement('canvas');
       await QRCode.toCanvas(qrCanvas, meta.loyaltyUrl, {
-        width: 240,
-        margin: 2,
+        width: 260,
+        margin: 4,
         errorCorrectionLevel: 'M',
         color: { dark: '#000000', light: '#ffffff' },
       });

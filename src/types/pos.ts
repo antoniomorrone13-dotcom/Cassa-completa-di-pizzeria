@@ -212,6 +212,7 @@ export interface LoyaltyQrConfig {
   customTemplate?: string;
   puntiEmail?: string;
   puntiPassword?: string;
+  configVersion?: number;
 }
 
 export interface StoreSettings {
