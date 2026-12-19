@@ -252,6 +252,7 @@ export const EpsonSimulationModal: React.FC<EpsonSimulationModalProps> = ({
             <LoyaltyQrBlock
               token={receipt.loyaltyQrToken}
               totalAmount={receipt.totalGross}
+              disableSync
             />
 
             <p className="text-center font-sans text-[11px] text-stone-500 border-t border-dashed border-stone-300 mt-3 pt-2.5">

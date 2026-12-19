@@ -1765,7 +1765,7 @@ export function PuntoCassaApp({
       pickupDate: targetMeta?.pickupDate,
       pickupTime: targetMeta?.pickupTime,
       customerName: targetMeta?.customerName,
-      totalAmount: targetOrderTotal,
+      totalAmount: effectiveComandaTotal,
       subtotalAmount: targetTotals.subtotalGross,
       barcodeValue: targetBarcode,
       loyaltyQrToken: comandaLoyalty.token,

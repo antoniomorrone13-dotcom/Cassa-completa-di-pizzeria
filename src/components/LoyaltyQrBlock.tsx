@@ -216,6 +216,20 @@ export function LoyaltyQrBlock({
         {token}
       </p>
 
+      {shouldSync && syncState?.status === 'synced' && (
+        <p
+          className={`print:hidden mt-1 rounded-md px-2 py-0.5 text-[10px] font-sans font-semibold border ${
+            syncState.pointsUpdatedUnverified
+              ? 'border-amber-300 bg-amber-50 text-amber-900'
+              : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+          }`}
+        >
+          {syncState.pointsUpdatedUnverified
+            ? `QR già esistente (${syncState.previousPoints ? `+${syncState.previousPoints} → ` : ''}+${points} pt inviati): verifica policy UPDATE su qr_tokens.`
+            : `Salvato su supabasePunti: +${syncState.points ?? points} ${(syncState.points ?? points) === 1 ? 'punto' : 'punti'}`}
+        </p>
+      )}
+
       {shouldSync && syncState?.status === 'error' && (
         <div
           role="alert"

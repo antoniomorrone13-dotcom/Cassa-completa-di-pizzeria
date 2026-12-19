@@ -2936,8 +2936,11 @@ export function ListinoPizzeriaApp({
               <LoyaltyQrBlock
                 token={printableReceipt.loyaltyQrToken}
                 totalAmount={printableReceipt.total}
+                sourceType="comanda"
+                docNumber={`#${printableReceipt.orderNumber}`}
                 compact
                 thermalPrint
+                disableSync
               />
             )}
           </div>

@@ -656,8 +656,11 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
               <LoyaltyQrBlock
                 token={ensuredLoyalty.token}
                 totalAmount={resolvedTotalAmount}
+                sourceType="comanda"
+                docNumber={`#${resolvedOrderNumber}`}
                 compact
                 thermalPrint
+                disableSync
               />
             </div>
           </div>

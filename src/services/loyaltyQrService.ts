@@ -539,6 +539,8 @@ export interface SyncQrTokenResult {
   ok: boolean;
   token: string;
   alreadySynced?: boolean;
+  previousPoints?: number;
+  pointsUpdatedUnverified?: boolean;
   rlsDenied?: boolean;
   needsPassword?: boolean;
   error?: string;
@@ -551,6 +553,9 @@ export interface QrTokenSyncState {
   docNumber?: string;
   points?: number;
   totalEur?: number;
+  alreadySynced?: boolean;
+  previousPoints?: number;
+  pointsUpdatedUnverified?: boolean;
   error?: string;
   rlsDenied?: boolean;
   needsPassword?: boolean;
@@ -798,8 +803,22 @@ async function performClientDirectQrTokenInsert(
           error: formatSupabasePuntiInsertError(updateErr),
         };
       }
+      const previousPoints = loadSyncedPuntiTokenCache().get(cleanToken);
+      const changedPoints =
+        previousPoints !== undefined &&
+        previousPoints > 0 &&
+        previousPoints !== points;
       markTokenSyncedLocally(cleanToken, points);
-      return { ok: true, token: cleanToken, alreadySynced: true };
+      return {
+        ok: true,
+        token: cleanToken,
+        alreadySynced: true,
+        previousPoints:
+          previousPoints !== undefined && previousPoints > 0
+            ? previousPoints
+            : undefined,
+        pointsUpdatedUnverified: Boolean(updateErr || changedPoints),
+      };
     }
 
     return {
@@ -825,9 +844,10 @@ export async function syncQrTokenToSupabasePunti(
 ): Promise<SyncQrTokenResult> {
   const cleanToken = (params.token || '').trim().toLowerCase();
   const roundedTotal = roundCurrency(params.totalEur);
+  const pointsFromTotal = calculateLoyaltyPoints(roundedTotal);
   const resolvedPoints = Math.max(
     1,
-    Math.round(params.points || calculateLoyaltyPoints(roundedTotal))
+    pointsFromTotal > 0 ? pointsFromTotal : Math.round(params.points || 1)
   );
 
   if (
@@ -924,11 +944,22 @@ export async function syncQrTokenToSupabasePunti(
             error?: string;
           };
           if (response.ok && payload.ok === true) {
+            const previousPoints = loadSyncedPuntiTokenCache().get(cleanToken);
+            const changedPoints =
+              Boolean(payload.alreadyExists) &&
+              previousPoints !== undefined &&
+              previousPoints > 0 &&
+              previousPoints !== resolvedPoints;
             markTokenSyncedLocally(cleanToken, resolvedPoints);
             const okRes: SyncQrTokenResult = {
               ok: true,
               token: cleanToken,
               alreadySynced: Boolean(payload.alreadyExists),
+              previousPoints:
+                previousPoints !== undefined && previousPoints > 0
+                  ? previousPoints
+                  : undefined,
+              pointsUpdatedUnverified: changedPoints,
             };
             setQrTokenSyncState({
               status: 'synced',
@@ -937,6 +968,9 @@ export async function syncQrTokenToSupabasePunti(
               docNumber: params.docNumber,
               points: resolvedPoints,
               totalEur: roundedTotal,
+              alreadySynced: okRes.alreadySynced,
+              previousPoints: okRes.previousPoints,
+              pointsUpdatedUnverified: okRes.pointsUpdatedUnverified,
               updatedAt: Date.now(),
             });
             return okRes;
@@ -996,6 +1030,9 @@ export async function syncQrTokenToSupabasePunti(
         docNumber: params.docNumber,
         points: resolvedPoints,
         totalEur: roundedTotal,
+        alreadySynced: directRes.alreadySynced,
+        previousPoints: directRes.previousPoints,
+        pointsUpdatedUnverified: directRes.pointsUpdatedUnverified,
         error: directRes.error,
         rlsDenied: directRes.rlsDenied,
         updatedAt: Date.now(),
