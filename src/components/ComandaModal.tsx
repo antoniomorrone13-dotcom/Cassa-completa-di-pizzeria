@@ -660,7 +660,6 @@ export const ComandaModal: React.FC<ComandaModalProps> = ({
                 docNumber={`#${resolvedOrderNumber}`}
                 compact
                 thermalPrint
-                disableSync
               />
             </div>
           </div>

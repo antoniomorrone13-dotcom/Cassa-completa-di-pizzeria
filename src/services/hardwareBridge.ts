@@ -2455,6 +2455,16 @@ export function printOrderReceiptViaRawBt(
     protocol: 'custom-p3l-rawbt',
   };
   const payload = buildComandaPayloadFromOrderReceipt(order, storeSettings);
+  const comandaMeta = resolveComandaMeta(payload);
+  if (comandaMeta.loyaltyQrToken && comandaMeta.loyaltyPoints > 0) {
+    void syncQrTokenToSupabasePunti({
+      token: comandaMeta.loyaltyQrToken,
+      points: comandaMeta.loyaltyPoints,
+      totalEur: comandaMeta.resolvedTotalAmount,
+      sourceType: 'comanda',
+      docNumber: `#${comandaMeta.orderLabel}`,
+    });
+  }
   const { base64 } = buildComandaEscPosPayload(rawBtConfig, payload);
   const targetLabel = `${(rawBtConfig.ipAddress || '192.168.16.95').trim()}:${
     rawBtConfig.port || 9100

@@ -254,6 +254,11 @@ export const EpsonSimulationModal: React.FC<EpsonSimulationModalProps> = ({
               totalAmount={receipt.totalGross}
               disableSync
             />
+            {receipt.loyaltyQrToken && receipt.totalGross >= 20 && (
+              <p className="mt-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-center font-sans text-[10px] font-semibold text-amber-900">
+                Anteprima: premi «Conferma e Chiudi Scontrino» per attivare questo QR su supabasePunti.
+              </p>
+            )}
 
             <p className="text-center font-sans text-[11px] text-stone-500 border-t border-dashed border-stone-300 mt-3 pt-2.5">
               {storeSettings.receiptFooter || 'Grazie e arrivederci'}
